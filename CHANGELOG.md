@@ -75,6 +75,9 @@
   than each at its own pace. A view that is quick to cut doesn't wait, and neither does a token that jumps or stops.
 
 ### Fixed
+- **Fog now dims the ground behind a low wall.** Ground that a low wall hides, seen past it, ignored
+  attenuated ground (astora-mod's natural fog) and showed through it as a bright patch. The two now
+  stack: the fog dims that ground on top of the wall's own fade.
 - **Lights no longer disappear for some selected tokens.** With Wall Height active, lights could stop drawing for a viewer whose eye height differed from the light's, so the ground looked unlit while the light level tooltip still read correctly.
 - **Tokens with darkvision no longer lose light color after a reload.** A token could keep Foundry's full desaturation until something updated it, so its view stayed grey even in lit areas.
 - **Moving a token you are seeing through is faster.** The check for whether the viewer stands in a blinding darkness ran for every point tested on every token. It now runs once per viewer per frame.

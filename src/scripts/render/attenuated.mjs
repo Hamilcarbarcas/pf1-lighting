@@ -266,7 +266,7 @@ function redrawCaps() {
 }
 
 export function registerHooks() {
-  attenuated.hooks.capsChanged = redrawCaps;
+  attenuated.capsListeners.add(redrawCaps);
   Hooks.on("canvasTearDown", () => {
     hide();
     composite?.parent?.removeChild(composite);

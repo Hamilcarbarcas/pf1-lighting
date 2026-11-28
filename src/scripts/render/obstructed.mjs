@@ -25,7 +25,12 @@
  *
  * 1. its obstructed ground, `los ∩ obstructed`, drawn at 1;
  * 2. its depth meshes, if a provider gave any, drawn as `1 − clamp(depth)` with `MIN_COLOR`, so the
- *    deepest band at a point wins and ground outside step 1 stays 0.
+ *    deepest band at a point wins and ground outside step 1 stays 0;
+ * 3. its attenuated ground (§4.3.6), if any: a nested layer holding that observer's attenuation factor
+ *    (1, lowered by its attenuated meshes, raised by its caps, as `render/attenuated.mjs` draws it),
+ *    composited with `MULTIPLY`. Attenuation only dims the vision mask, and the carve has already
+ *    emptied that here, so without this a fog would stop at an umbra's edge and the umbra show
+ *    through it. Multiplied, the two stack: `(1 − umbra depth) × (1 − fog depth)`.
  *
  * The layers are composited into the mask with `MAX_COLOR` through each layer's bound sprite: the
  * observer with the best view of a point decides it. The layers render whenever the mask does
@@ -63,6 +68,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { flag, number } from "../settings-cache.mjs";
 import { CLIPPER_SCALE, fromClipperPaths, groupRings, intersection, toClipperPath } from "../geometry.mjs";
 import * as withheld from "../withheld.mjs";
+import * as attenuated from "../attenuated.mjs";
 
 export const SETTING_LIGHT = "obstructedLightShows";
 export const SETTING_MEMORY = "obstructedMemory";
@@ -112,7 +118,8 @@ void main() {
 }`;
 
 // Clamped per fragment, after interpolation: a corner's depth may exceed 1, and clamping corners first
-// would bend the gradient. Green 1 leaves the region channel alone under `MIN_COLOR`.
+// would bend the gradient. Green 1 leaves the region channel alone under `MIN_COLOR`, and under the
+// fog layer's `MULTIPLY`. Serves umbra depth and attenuated depth alike.
 const DEPTH_FRAGMENT = `
 precision mediump float;
 varying float vDepth;
@@ -169,7 +176,7 @@ let overlay = null;
 /** @type {WeakMap<object, {los: object, generation: number, rings: PIXI.Polygon[]}>} */
 const ringCache = new WeakMap();
 
-const stats = { observers: 0, rings: 0, depthMeshes: 0, depthTriangles: 0, rebuilds: 0, intersections: 0 };
+const stats = { observers: 0, rings: 0, depthMeshes: 0, depthTriangles: 0, fogMeshes: 0, fogCaps: 0, rebuilds: 0, intersections: 0, capRedraws: 0 };
 
 /** Does obstructed ground show its light level? A correction of core, so console-only. */
 export const lightShows = () => flag(SETTING_LIGHT, true);
@@ -272,23 +279,30 @@ export function ringsFor(source, collected) {
  * One observer's entry for {@link publish}: its rings, and its depth meshes (cached by the registry on
  * the same key, so an unchanged observer hands back the same arrays).
  *
- * @returns {{rings: PIXI.Polygon[], depth: object[]}|null}
+ * @returns {{source: object, rings: PIXI.Polygon[], depth: object[], fog: object[], caps: object[]}|null}
  */
 export function entryFor(source, collected) {
   const rings = ringsFor(source, collected);
   if (!rings?.length) return null;
-  return { rings, depth: withheld.collectDepth(source) };
+  return {
+    source,
+    rings,
+    depth: withheld.collectDepth(source),
+    fog: attenuated.collect(source),
+    caps: attenuated.collectCaps(source),
+  };
 }
 
 /**
  * This refresh's entries, one per observer. Layers are rebuilt only where an observer's cached arrays
  * changed, so a static scene costs a length check.
  *
- * @param {{rings: PIXI.Polygon[], depth: object[]}[]} entries
+ * @param {{rings: PIXI.Polygon[], depth: object[], fog: object[], caps: object[]}[]} entries
  */
 export function publish(entries) {
   const same = (entries.length === drawn.length)
-    && entries.every((e, i) => (e.rings === drawn[i].rings) && (e.depth === drawn[i].depth));
+    && entries.every((e, i) => (e.rings === drawn[i].rings) && (e.depth === drawn[i].depth)
+      && (e.fog === drawn[i].fog) && (e.caps === drawn[i].caps));
   // The feather reads the vision mask, which this refresh redraws whether or not the rings changed.
   if (same) {
     markFeather();
@@ -311,7 +325,7 @@ export function publish(entries) {
   if (!target) return;
   clearLayers(entries.length);
   while (layers.length < entries.length) layers.push(makeLayer(target));
-  stats.depthMeshes = stats.depthTriangles = 0;
+  stats.depthMeshes = stats.depthTriangles = stats.fogMeshes = stats.fogCaps = 0;
   entries.forEach((entry, i) => updateLayer(layers[i], entry));
   filled = true;
   target.renderable = true;
@@ -335,31 +349,96 @@ function drawRings(target, rings) {
   }
 }
 
-function updateLayer(layer, { rings, depth }) {
+/** Red 1 and green 1 over the rings: the region at full lightness, and the fog layer's neutral base. */
+function fillRings(graphics, rings) {
+  graphics.clear();
+  graphics.beginFill(0xffff00, 1);
+  drawRings(graphics, rings);
+  graphics.endFill();
+}
+
+/** Depth meshes as `MIN_COLOR` children of `container`, replacing `old`. */
+function buildMeshes(container, old, meshes) {
+  for (const mesh of old) mesh.destroy();
+  const built = [];
+  for (const { points, depths, indices } of meshes ?? []) {
+    const geometry = new PIXI.Geometry()
+      .addAttribute("aVertexPosition", points instanceof Float32Array ? points : Float32Array.from(points), 2)
+      .addAttribute("aDepth", depths instanceof Float32Array ? depths : Float32Array.from(depths), 1)
+      .addIndex((indices instanceof Uint32Array) || (indices instanceof Uint16Array) ? indices : Uint32Array.from(indices));
+    const mesh = new PIXI.Mesh(geometry, depthShader);
+    mesh.blendMode = PIXI.BLEND_MODES.MIN_COLOR;
+    built.push(container.addChild(mesh));
+  }
+  return built;
+}
+
+/** Caps raise the attenuation factor back to `1 − depth`; green stays 1. */
+function drawFogCaps(graphics, caps) {
+  graphics.clear();
+  for (const { polygon, depth } of caps) {
+    const v = Math.round((1 - Math.min(1, Math.max(0, depth))) * 255);
+    graphics.beginFill((v << 16) | 0xff00, 1);
+    graphics.drawPolygon(polygon.points);
+    graphics.endFill();
+  }
+}
+
+function updateLayer(layer, entry) {
+  const { rings, depth, fog, caps } = entry;
+  const fogLayer = layer.fog;
   if (layer.rings !== rings) {
-    layer.region.clear();
-    // Red lightness 1, green region 1.
-    layer.region.beginFill(0xffff00, 1);
-    drawRings(layer.region, rings);
-    layer.region.endFill();
+    fillRings(layer.region, rings);
+    fillRings(fogLayer.base, rings);
     layer.rings = rings;
   }
   if (layer.depth !== depth) {
-    for (const mesh of layer.meshes) mesh.destroy();
-    layer.meshes = [];
-    for (const { points, depths, indices } of depth ?? []) {
-      const geometry = new PIXI.Geometry()
-        .addAttribute("aVertexPosition", Float32Array.from(points), 2)
-        .addAttribute("aDepth", Float32Array.from(depths), 1)
-        .addIndex((indices instanceof Uint32Array) || (indices instanceof Uint16Array) ? indices : Uint32Array.from(indices));
-      const mesh = new PIXI.Mesh(geometry, depthShader);
-      mesh.blendMode = PIXI.BLEND_MODES.MIN_COLOR;
-      layer.meshes.push(layer.container.addChild(mesh));
-    }
+    layer.meshes = buildMeshes(layer.container, layer.meshes, depth);
     layer.depth = depth;
+    // The fog layer multiplies what is beneath it, so it stays last.
+    layer.container.addChild(fogLayer.container);
   }
+  if (fogLayer.fog !== fog) {
+    fogLayer.meshes = buildMeshes(fogLayer.container, fogLayer.meshes, fog);
+    fogLayer.fog = fog;
+    fogLayer.container.addChild(fogLayer.caps);
+  }
+  if (fogLayer.capsDrawn !== caps) {
+    drawFogCaps(fogLayer.caps, caps);
+    fogLayer.capsDrawn = caps;
+  }
+  // No attenuated meshes: the factor is 1 everywhere, so skip the pass.
+  fogLayer.container.renderable = fogLayer.meshes.length > 0;
+  layer.entry = entry;
   stats.depthMeshes += layer.meshes.length;
   for (const { indices } of depth ?? []) stats.depthTriangles += indices.length / 3;
+  stats.fogMeshes += fogLayer.meshes.length;
+  stats.fogCaps += caps.length;
+}
+
+/** Caps changed without a vision refresh: redraw them and the mask, at most once a frame. */
+let capsFrame = null;
+function redrawCaps() {
+  if (capsFrame !== null) return;
+  capsFrame = requestAnimationFrame(() => {
+    capsFrame = null;
+    if (!filled || !canvas?.ready) return;
+    let changed = false;
+    layers.forEach((layer) => {
+      const entry = layer.entry;
+      if (!entry) return;
+      const caps = attenuated.collectCaps(entry.source);
+      if (caps === entry.caps) return;
+      entry.caps = caps;
+      drawFogCaps(layer.fog.caps, caps);
+      layer.fog.capsDrawn = caps;
+      changed = true;
+    });
+    if (!changed) return;
+    stats.capRedraws++;
+    if (mask && !mask.destroyed) mask.renderDirty = true;
+    markFeather();
+  });
 }
 
 /* -------------------------------------------- */
@@ -481,18 +560,34 @@ function makeLayer(target) {
   const container = new LayerClass(sprite);
   sprite.blendMode = PIXI.BLEND_MODES.MAX_COLOR;
   const region = container.addChild(new PIXI.Graphics());
+  // The observer's attenuation factor, multiplied into the layer (step 3 above).
+  const fogSprite = new PIXI.Sprite();
+  const fogContainer = new LayerClass(fogSprite);
+  fogSprite.blendMode = PIXI.BLEND_MODES.MULTIPLY;
+  fogContainer.renderable = false;
+  const fogBase = fogContainer.addChild(new PIXI.Graphics());
+  const fogCaps = new PIXI.Graphics();
+  fogCaps.blendMode = PIXI.BLEND_MODES.MAX_COLOR;
+  container.addChild(fogContainer);
   target.addChild(container);
-  return { container, region, meshes: [], rings: null, depth: null };
+  return {
+    container, region, meshes: [], rings: null, depth: null, entry: null,
+    fog: { container: fogContainer, base: fogBase, caps: fogCaps, meshes: [], fog: null, capsDrawn: null },
+  };
 }
 
 /** Destroy layers past `keep`, with their render textures and meshes. */
 function clearLayers(keep) {
   while (layers.length > keep) {
-    const { container } = layers.pop();
+    const { container, fog } = layers.pop();
     const sprite = container.sprite;
+    const fogSprite = fog.container.sprite;
+    // The caps graphics is detached until the first fog meshes are built.
+    if (!fog.caps.parent) fog.caps.destroy();
     container.parent?.removeChild(container);
     container.destroy({ children: true });
     sprite?.destroy();
+    fogSprite?.destroy();
   }
 }
 
@@ -522,6 +617,7 @@ function reset() {
 }
 
 export function registerHooks() {
+  attenuated.capsListeners.add(redrawCaps);
   Hooks.on("canvasTearDown", reset);
 }
 

@@ -40,11 +40,11 @@ export function invalidate() {
 /** Only caps changed: redrawn on the next mask render, without a vision refresh. */
 export function invalidateCaps() {
   capsGeneration++;
-  hooks.capsChanged?.();
+  for (const listener of capsListeners) listener();
 }
 
-/** `render/attenuated.mjs` installs its redraw here; avoids an import cycle. */
-export const hooks = { capsChanged: null };
+/** Cap redraws from `render/attenuated.mjs` and `render/obstructed.mjs`; avoids an import cycle. */
+export const capsListeners = new Set();
 
 /**
  * @param {string} id
