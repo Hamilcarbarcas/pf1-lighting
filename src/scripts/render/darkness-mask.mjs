@@ -239,15 +239,18 @@ export function applyFowPatch() {
 
       // §4.3.5's edge fade: on seen ground (`v`), core draws nothing; draw the explored overlay on the
       // rim, twice the feather's red, at the strength the umbra had at the boundary (its lightness is
-      // green over red), fading out from it.
+      // the feather's green), fading out from it. Weighted by `v` times the rim, not `v` alone: off the rim
+      // the mix must leave core's overlay be. Weighted by `v` alone it squared core's `1 − v` on every
+      // partly seen fragment (a vision edge, ground a fog region dims) whenever any umbra was on screen,
+      // thinning the fog there (found in play 2026-12-05).
       const fadeAnchor = "gl_FragColor = mix(fow, vec4(0.0), v);";
       const withFeather = (withObstructed !== patched) && withObstructed.includes(fadeAnchor)
         ? withObstructed.replace(fadeAnchor, `${fadeAnchor}
       if ( pf1HasFeather ) {
         vec4 pf1Feather = texture2D(pf1FeatherTexture, vMaskTextureCoord);
         float pf1Edge = clamp(pf1Feather.r * 2.0, 0.0, 1.0);
-        float pf1RimAlpha = pf1ExploredAlpha * (1.0 - (pf1ObstructedMemory * pf1Feather.g / max(pf1Feather.r, 0.001)));
-        gl_FragColor = mix(gl_FragColor, vec4(explored.rgb, pf1RimAlpha * pf1Edge), v);
+        float pf1RimAlpha = pf1ExploredAlpha * (1.0 - (pf1ObstructedMemory * pf1Feather.g));
+        gl_FragColor = mix(gl_FragColor, vec4(explored.rgb, pf1RimAlpha), v * pf1Edge);
       }`)
         : withObstructed;
 
@@ -465,15 +468,22 @@ export function applyFilterPatch() {
     float pf1Vision;
     float pf1Seen;
     float pf1RimLight;
+    float pf1Edge;
+    float pf1Band;
 
     void pf1ReadVision() {
       pf1Seen = texture2D(visionTexture, vMaskTextureCoord).r;
       pf1Vision = pf1Seen;
       pf1RimLight = 0.0;
+      pf1Edge = 0.0;
+      pf1Band = 0.0;
       if ( pf1HasFeather ) {
         vec4 feather = texture2D(pf1FeatherTexture, vMaskTextureCoord);
-        pf1Vision = pf1Seen * (1.0 - clamp(feather.r * 2.0, 0.0, 1.0));
-        pf1RimLight = feather.g / max(feather.r, 0.001);
+        pf1Edge = clamp(feather.r * 2.0, 0.0, 1.0);
+        pf1Vision = pf1Seen * (1.0 - pf1Edge);
+        pf1RimLight = feather.g;
+        // 1 on the boundary (the blurred region at 0.5), 0 deep inside and past the blur's reach.
+        pf1Band = 1.0 - abs((2.0 * feather.r) - 1.0);
       }
     }
 
@@ -487,14 +497,8 @@ export function applyFilterPatch() {
       float darknessLevel = pf1SceneDarkness >= 0.0
         ? pf1SceneDarkness
         : texture2D(darknessLevelTexture, vMaskTextureCoord).r;
-      // §4.3.5: obstructed ground takes its level from the model after all, so its tier shows.
-      // Paint leaves it unclamped, and the rest of unseen ground keeps the constant above.
-      if ( pf1HasObstructed && (pf1SceneDarkness >= 0.0) ) {
-        float obstructed = texture2D(pf1ObstructedTexture, vMaskTextureCoord).r;
-        // On the rim (seen ground beside it), the lightness the umbra had at the boundary.
-        if ( pf1HasFeather ) obstructed = mix(obstructed, pf1RimLight, pf1Seen);
-        darknessLevel = mix(darknessLevel, texture2D(darknessLevelTexture, vMaskTextureCoord).r, obstructed);
-      }
+      // §4.3.5's obstructed ground shows its light by being drawn partly seen (\`fragmentCore\`), not by
+      // a level here: the same replacement as all unseen ground.
       return vec4(mix(ambientDaylight, ambientDarkness, darknessLevel), 1.0);
     }
     `;
@@ -508,22 +512,31 @@ export function applyFilterPatch() {
     // Handling vision masking
     if ( enableVisionMasking ) {
       pf1ReadVision();
+      float pf1Weight = pf1Vision;
+      // §4.3.5 "Drawn partly seen": obstructed ground is mixed toward its own lit pixels by its
+      // lightness, the recipe seen ground under a fog region gets from its vision value. Lightness
+      // already carries the depth fade and the fog, so where depth reaches 0 it equals the vision of
+      // the ground beside it and the two meet without a seam. The mask's lightness is grown over core's
+      // blur ramp, so the larger of the two fills it. About the boundary, the feather's eased weight.
+      if ( pf1HasObstructed ) {
+        pf1Weight = max(texture2D(pf1ObstructedTexture, vMaskTextureCoord).r, pf1Seen);
+        if ( pf1HasFeather ) pf1Weight = mix(pf1Weight, pf1RimLight, pf1Band);
+      }
       finalColor = mix( getReplacementColor(),
                         finalColor,
-                        pf1Vision);
+                        pf1Weight);
     }
     `;
 
     /** @override */
     apply(filterManager, input, output, clear, currentState) {
-      // §4.3.5: only the illumination layer's replacement reads obstructed ground, and only while
-      // the model is kept out of fog everywhere else.
-      const illumination = this.uniforms.mode === this.constructor.FILTER_MODES.ILLUMINATION;
-      const texture = (illumination && fogIgnoresModel() && obstructed.lightShows())
-        ? obstructed.activeTexture()
-        : null;
-      this.uniforms.pf1HasObstructed = !!texture;
-      this.uniforms.pf1ObstructedTexture = texture ?? PIXI.Texture.EMPTY;
+      // §4.3.5: the illumination and coloration layers draw obstructed ground partly seen, and only
+      // while the model is kept out of fog everywhere else.
+      const { ILLUMINATION, COLORATION } = this.constructor.FILTER_MODES;
+      const lit = (this.uniforms.mode === ILLUMINATION) || (this.uniforms.mode === COLORATION);
+      const mask = (lit && fogIgnoresModel() && obstructed.lightShows()) ? obstructed.activeTexture() : null;
+      this.uniforms.pf1HasObstructed = !!mask;
+      this.uniforms.pf1ObstructedTexture = mask ?? PIXI.Texture.EMPTY;
       // Every mode fades: lighting, light color, and the darkness layer all step at the same edge.
       const feather = obstructed.featherTexture();
       this.uniforms.pf1HasFeather = !!feather;

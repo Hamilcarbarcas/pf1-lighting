@@ -298,6 +298,8 @@ function inject(hud, html) {
         // `itemId` is what the burn clock looks the light item up by, so a rename cannot lose the
         // part-burnt remainder recorded on it (`model/light-items.douse`).
         fuel: entry.fuel ? { ...entry.fuel, consumed: 0, itemId: item.id } : undefined,
+        // Fuelled or not, the light knows its item, so it can move with it (§12.8.1).
+        item: item.id,
       });
       buttonEl?.classList.toggle("active", !!applied);
       return;

@@ -11,7 +11,7 @@
  */
 
 import { MODULE_ID, SYNTHETIC_MARK } from "../constants.mjs";
-import { HARD_EDGES, HIDDEN } from "../constants.mjs";
+import { HARD_EDGES, HIDDEN, RENDER_HOLES } from "../constants.mjs";
 import { setLevel } from "./clip.mjs";
 
 /** Built lazily, to extend whatever `limits` and this module's own mixins installed. */
@@ -66,6 +66,17 @@ function syntheticClass(kind) {
   });
   return classes[kind];
 }
+
+/**
+ * How a light looks, as opposed to where it reaches: the light-config fields a fill copies from the
+ * light it stands in for (`base-light-source.mjs` and `point-effect-source.mjs` `defaultData`).
+ *
+ * Found 2026-12-06 as arcs on a torch with a color or an animation, along each cut where spill bands
+ * split it into pieces. Each clone drew at the class defaults (coloration 1, luminosity 0.5, alpha
+ * 0.5, ...) while the piece the real source kept drew at the light's own, so the cut showed wherever
+ * the two differed. Invisible on a plain light only because its settings are those defaults.
+ */
+const LOOK_KEYS = Object.freeze(["alpha", "coloration", "contrast", "luminosity", "saturation", "shadows", "priority"]);
 
 /* -------------------------------------------- */
 
@@ -133,6 +144,11 @@ export function begin() {
  * @param {object} [options.animation] - The emitter's animation config, for a split cell's clones.
  *   Omitted leaves the clone still, which is what a split animated light must not be.
  * @param {number} [options.seed] - Keeps a clone in phase with the piece it was split from
+ * @param {PIXI.Polygon[]} [options.holes] - Rings inside `polygon` not to draw (§6.2.1). Needs hard
+ *   edges; the caller passes `hardEdges: true` with them.
+ * @param {object} [options.look] - The `data` of the light this fill stands in for; its
+ *   {@link LOOK_KEYS} are copied. Omitted gives the class defaults, right only for a fill that
+ *   stands in for no light.
  * @param {boolean} [options.hidden] - Withhold the mesh. The only thing that stops a darkness clone
  *   drawing — alpha and strength do not (§6.2.3) — and, like the edge flags, always assigned.
  *   Defaults to visible.
@@ -154,10 +170,14 @@ export function fill({
   hardEdges = !softEdges,
   animation,
   seed,
+  look,
+  holes,
   hidden = false,
 }) {
   const source = take(kind);
   source.directPolygon = polygon;
+  // Every fill, like the flags below: a slot once given holes would otherwise keep them.
+  source[RENDER_HOLES] = holes?.length ? holes : null;
 
   // The third flag needing assignment on every fill, and the third time this has bitten (found
   // 2026-08-25). Nothing wrote `HIDDEN` here, so a pooled darkness clone was always drawn — at full
@@ -245,6 +265,8 @@ export function fill({
     animation: animation ?? { type: null, speed: 5, intensity: 5, reverse: false },
     seed: seed ?? null,
   };
+  // The same rule for the look: every key, every fill, `null` for the class default.
+  for (const key of LOOK_KEYS) data[key] = look?.[key] ?? null;
 
   // Pin the rendered tier. §6.2.3 — the five tiers are exactly Foundry's levels, so this is an
   // assignment rather than an approximation. Set before `initialize` so the first uniform update

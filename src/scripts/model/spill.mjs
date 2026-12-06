@@ -665,6 +665,9 @@ function spillFor(room) {
     b: info.b,
     normal: info.normal,
     offset: offsetFor(info.spillTier) * feetToPixels,
+    // How far in `apertureInfo` probed and found the room: the deepest a seed may be pushed to land
+    // inside the region when the opening stands outside its outline (`geodesic.seedAperture`).
+    depth: Math.hypot(info.inside.x - info.frame.mid.x, info.inside.y - info.frame.mid.y),
   }));
 
   const fill = geodesic.fillRoom({

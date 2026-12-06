@@ -152,6 +152,34 @@ const rectPath = (minX, minY, maxX, maxY) => [
 /* -------------------------------------------- */
 
 /**
+ * {@link splitAnnuli}, keeping track of what was split: each hole-free piece, with the holed ring it
+ * came from as `whole` (`{outer, holes}`, shared by every piece of it), or `null` for a ring that
+ * had no holes.
+ *
+ * @remarks
+ * The pieces are still what the cell list carries; everything reading `cell.polygon` for coverage
+ * gets the same hole-free rings it always did. `whole` is for the renderer alone (DESIGN.md
+ * §6.2.1, "Holes instead of cuts", 2026-12-06): a light can be drawn with holes, so it draws the
+ * whole once rather than its pieces, and the cuts between them never reach the screen.
+ *
+ * @param {ClipperLib.IntPoint[][]} paths
+ * @returns {{polygon: PIXI.Polygon, whole: {outer: PIXI.Polygon, holes: PIXI.Polygon[]}|null}[]}
+ */
+function sourcePieces(paths) {
+  const out = [];
+  for (const { outer, holes } of groupRings(toPolygons(paths))) {
+    if (!holes.length) {
+      out.push({ polygon: outer, whole: null });
+      continue;
+    }
+    const whole = { outer, holes };
+    const rings = [outer, ...holes].map((ring) => toClipperPath(ring, SCALE));
+    for (const polygon of toPolygons(splitAnnuli(rings))) out.push({ polygon, whole });
+  }
+  return out;
+}
+
+/**
  * Split a Clipper solution into simple, hole-free rings.
  *
  * @remarks
@@ -637,11 +665,11 @@ function stampDomains(cells, domains, sceneTier) {
         // `splitAnnuli` because these cells are drawn by a source, and a source shape is one closed
         // ring (§6.2.1). Intersecting a disc with "the scene minus this room" produces exactly the
         // annulus that rule exists for.
-        for (const polygon of toPolygons(splitAnnuli(part))) {
+        for (const { polygon, whole } of sourcePieces(part)) {
           // §4.4c. Absent on a §10.7 domain — the fast path hands this function that list directly,
           // and every entry in it is an ambient area — so the flag reads "ambient unless told
           // otherwise", which is what `groundDomains` is the only thing able to say.
-          parts.push({ polygon, base: domain.tier, baseAmbient: domain.ambient !== false, clipped: true });
+          parts.push({ polygon, whole, base: domain.tier, baseAmbient: domain.ambient !== false, clipped: true });
         }
       }
     }
@@ -1008,8 +1036,8 @@ export function compute({ filter = true } = {}) {
 
   const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false) => {
     const base = baseFor(emitter, sceneTier);
-    for (const polygon of toPolygons(splitAnnuli(paths))) {
-      cells.push({ kind, polygon, emitter, suppressor, emission, tier, clipped, base });
+    for (const { polygon, whole } of sourcePieces(paths)) {
+      cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base });
     }
   };
 

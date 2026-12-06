@@ -50,6 +50,7 @@ import * as tileHud from "./ui/tile-hud.mjs";
 import * as tileConfig from "./ui/tile-config.mjs";
 import * as emitterPip from "./ui/emitter-pip.mjs";
 import * as lightItems from "./model/light-items.mjs";
+import * as carry from "./model/carry.mjs";
 import * as buffDriver from "./model/buff-driver.mjs";
 import * as itemDescriptor from "./ui/item-descriptor.mjs";
 import * as lightItemEditor from "./ui/light-item-editor.mjs";
@@ -236,6 +237,8 @@ Hooks.once("init", () => {
   // and `perception.setUmbraModel`.
   lightItems.setRecordReader(companion.list);
   lightItems.registerHooks();
+  // A lit item handed over, dropped or looted keeps burning on its new bearer (§12.8.1).
+  carry.registerHooks();
   // The per-item descriptor (§12.7): its section on the item sheet's Advanced tab, and the driver
   // that turns a buff's active state into a light. The driver's `canvasReady` hook must be
   // registered after `companion`'s, so the sources for the scene exist before anything reconciles

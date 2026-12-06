@@ -16,6 +16,8 @@ import { footprint, majorityPoints, majorityTier } from "./sample.mjs";
 import * as perception from "./vision/perception.mjs";
 import * as sceneConfig from "./ui/scene-config.mjs";
 import * as companion from "./model/companion.mjs";
+import { isItemLit } from "./model/carry.mjs";
+import { resolve as resolveLightItem } from "./model/light-items.mjs";
 import * as withheldRegions from "./withheld.mjs";
 import * as revealedRegions from "./revealed.mjs";
 import * as unexploredRegions from "./unexplored.mjs";
@@ -755,6 +757,10 @@ const lights = Object.freeze({
   clearAll: companion.clearAll,
   list: companion.list,
   place: companion.place,
+  // Added 2026-12-01 for astora-mod's improvised weapons (a torch's fire); feature-detect with
+  // `api.lights.isLit !== undefined`.
+  isLit: isItemLit,
+  isLightItem: (item) => !!resolveLightItem(item),
 });
 
 /* -------------------------------------------- */

@@ -25,7 +25,10 @@
  *
  * 1. its obstructed ground, `los ∩ obstructed`, drawn at 1;
  * 2. its depth meshes, if a provider gave any, drawn as `1 − clamp(depth)` with `MIN_COLOR`, so the
- *    deepest band at a point wins and ground outside step 1 stays 0;
+ *    deepest band at a point wins and ground outside step 1 stays 0. A provider that draws in stages
+ *    gets a nested layer of its own, where each stage resets its `clear` polygons to 1 before its mesh,
+ *    composited with `MULTIPLY`: ground outside step 1 stays 0 there too, and one provider's reset
+ *    leaves another's depth alone;
  * 3. its attenuated ground (§4.3.6), if any: a nested layer holding that observer's attenuation factor
  *    (1, lowered by its attenuated meshes, raised by its caps, as `render/attenuated.mjs` draws it),
  *    composited with `MULTIPLY`. Attenuation only dims the vision mask, and the carve has already
@@ -53,10 +56,10 @@
  *
  * **The edge fade.** Past core's few pixels of blur, obstructed ground still steps to seen ground: the
  * umbra shows a flat tier, seen ground its real light and light color. A second texture, the feather,
- * holds obstructed ground as actually drawn (in a region, seen by nobody) in red and that times its
- * lightness in green, blurred by the edge-fade width. On seen ground, twice its red is a rim weight: the
- * masking filter and the fog shader treat the rim as umbra by that much (1 at the boundary, fading out),
- * at the lightness the umbra had there (green over red). Built after the vision mask, so ground another
+ * holds obstructed ground as actually drawn (in a region, seen by nobody) in red, and in green the
+ * weight ground is drawn by (lightness inside, vision outside), both blurred by the edge-fade width. On
+ * seen ground, twice its red is a rim weight for the fog shader, at the eased weight (green). With light
+ * showing, the masking filter draws a band about the boundary (red 0.5) at the eased weight. Built after the vision mask, so ground another
  * observer sees casts no fade. One blur for every observer together, redrawn on each vision refresh and
  * on core's mask invalidation.
  *
@@ -85,15 +88,20 @@ const TEXTURE_CONFIGURATION = Object.freeze({
   multisample: PIXI.MSAA_QUALITY.NONE,
 });
 
-/** The feather: red the drawn region, green that times its lightness, both blurred. */
+/** The feather: red the drawn region, green the drawing weight (lightness inside, vision outside), both blurred. */
 const FEATHER_CONFIGURATION = Object.freeze({
   scaleMode: PIXI.SCALE_MODES.LINEAR,
   format: PIXI.FORMATS.RG,
   multisample: PIXI.MSAA_QUALITY.NONE,
 });
 
-// Obstructed ground as drawn (in a region, seen by nobody) in red, and that times its lightness in green.
-// Blurred, red is the rim's weight and green over red the lightness the umbra had at the boundary.
+// Obstructed ground as drawn (in a region, seen by nobody) in red. In green, the weight the ground is
+// drawn by: the umbra's lightness where drawn, the vision value elsewhere. Blurred, red places the
+// boundary (0.5 on it) and green is that weight eased across it (§4.3.5 "Drawn partly seen"): where the
+// umbra's depth reaches 0 the weight is continuous and the blur leaves it be; at a deep edge the step
+// becomes a ramp. Averaging lightness alone came out darker than the boundary's value, depth darkening
+// an umbra away from its far edge; the brightest lightness nearby came out brighter, from farther
+// along the edge (both found in play 2026-12-05).
 const FEATHER_SOURCE = `
 varying vec2 vTextureCoord;
 varying vec2 vMaskTextureCoord;
@@ -101,8 +109,9 @@ uniform sampler2D obstructedTexture;
 uniform sampler2D visionTexture;
 void main() {
   vec4 obstructed = texture2D(obstructedTexture, vMaskTextureCoord);
-  float drawn = obstructed.g * (1.0 - texture2D(visionTexture, vMaskTextureCoord).r);
-  gl_FragColor = vec4(drawn, drawn * obstructed.r, 0.0, 1.0);
+  float vision = texture2D(visionTexture, vMaskTextureCoord).r;
+  float drawn = obstructed.g * (1.0 - vision);
+  gl_FragColor = vec4(drawn, mix(vision, obstructed.r, drawn), 0.0, 1.0);
 }`;
 
 const DEPTH_VERTEX = `
@@ -373,6 +382,49 @@ function buildMeshes(container, old, meshes) {
   return built;
 }
 
+/**
+ * One nested layer per staged provider: white, then each stage's reset and its mesh, in order. A reset is
+ * kept while its polygons are the same array, so a moving observer triangulates none again.
+ */
+function updateStaged(layer, staged, rings) {
+  while (layer.staged.length > staged.length) destroyStaged(layer.staged.pop());
+  staged.forEach((stages, i) => {
+    const entry = layer.staged[i] ??= makeStaged();
+    const { container } = entry;
+    layer.container.addChild(container);
+    for (const mesh of entry.meshes) mesh.destroy();
+    container.removeChildren();
+    container.addChild(entry.base);
+    fillRings(entry.base, rings);
+    entry.meshes = [];
+    const resets = new Map();
+    for (const stage of stages) {
+      if (stage.clear?.length) {
+        let reset = entry.resets.get(stage.clear);
+        if (!reset) fillRings(reset = new PIXI.Graphics(), stage.clear);
+        resets.set(stage.clear, reset);
+        container.addChild(reset);
+      }
+      entry.meshes.push(...buildMeshes(container, [], [stage]));
+    }
+    for (const [clear, reset] of entry.resets) if (!resets.has(clear)) reset.destroy();
+    entry.resets = resets;
+  });
+}
+
+function makeStaged() {
+  const sprite = new PIXI.Sprite();
+  sprite.blendMode = PIXI.BLEND_MODES.MULTIPLY;
+  return { container: new LayerClass(sprite), base: new PIXI.Graphics(), meshes: [], resets: new Map() };
+}
+
+function destroyStaged({ container }) {
+  const sprite = container.sprite;
+  container.parent?.removeChild(container);
+  container.destroy({ children: true });
+  sprite?.destroy();
+}
+
 /** Caps raise the attenuation factor back to `1 − depth`; green stays 1. */
 function drawFogCaps(graphics, caps) {
   graphics.clear();
@@ -390,10 +442,12 @@ function updateLayer(layer, entry) {
   if (layer.rings !== rings) {
     fillRings(layer.region, rings);
     fillRings(fogLayer.base, rings);
+    for (const { base } of layer.staged) fillRings(base, rings);
     layer.rings = rings;
   }
   if (layer.depth !== depth) {
-    layer.meshes = buildMeshes(layer.container, layer.meshes, depth);
+    layer.meshes = buildMeshes(layer.container, layer.meshes, depth.filter((d) => !Array.isArray(d)));
+    updateStaged(layer, depth.filter(Array.isArray), rings);
     layer.depth = depth;
     // The fog layer multiplies what is beneath it, so it stays last.
     layer.container.addChild(fogLayer.container);
@@ -410,8 +464,10 @@ function updateLayer(layer, entry) {
   // No attenuated meshes: the factor is 1 everywhere, so skip the pass.
   fogLayer.container.renderable = fogLayer.meshes.length > 0;
   layer.entry = entry;
-  stats.depthMeshes += layer.meshes.length;
-  for (const { indices } of depth ?? []) stats.depthTriangles += indices.length / 3;
+  for (const { indices } of depth.flat()) {
+    stats.depthMeshes++;
+    stats.depthTriangles += indices.length / 3;
+  }
   stats.fogMeshes += fogLayer.meshes.length;
   stats.fogCaps += caps.length;
 }
@@ -571,7 +627,7 @@ function makeLayer(target) {
   container.addChild(fogContainer);
   target.addChild(container);
   return {
-    container, region, meshes: [], rings: null, depth: null, entry: null,
+    container, region, meshes: [], staged: [], rings: null, depth: null, entry: null,
     fog: { container: fogContainer, base: fogBase, caps: fogCaps, meshes: [], fog: null, capsDrawn: null },
   };
 }
@@ -579,7 +635,8 @@ function makeLayer(target) {
 /** Destroy layers past `keep`, with their render textures and meshes. */
 function clearLayers(keep) {
   while (layers.length > keep) {
-    const { container, fog } = layers.pop();
+    const { container, fog, staged } = layers.pop();
+    staged.forEach(destroyStaged);
     const sprite = container.sprite;
     const fogSprite = fog.container.sprite;
     // The caps graphics is detached until the first fog meshes are built.

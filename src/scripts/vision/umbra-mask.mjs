@@ -93,7 +93,7 @@ import {
   outsideRange,
   toClipperPath,
 } from "../geometry.mjs";
-import { HIDDEN, RENDER_SHAPE } from "../constants.mjs";
+import { HIDDEN, RENDER_HOLES, RENDER_SHAPE } from "../constants.mjs";
 import * as field from "../model/field.mjs";
 import { lowLightAmbient } from "../model/registry.mjs";
 import { tierOf } from "../model/tiers.mjs";
@@ -308,7 +308,16 @@ function coverageAt(elevation) {
     if (!source.active || (source instanceof foundry.canvas.sources.GlobalLightSource)) continue;
     if (source[HIDDEN] || !((source.elevation ?? 0) >= elevation)) continue;
     const path = toClipperPath(source[RENDER_SHAPE] ?? source.shape, CLIPPER_SCALE);
-    if (path.length >= 3) paths.push(path);
+    if (path.length < 3) continue;
+    // A light drawn with holes (§6.2.1) lights none of them. Through `difference`, whose outers all
+    // wind one way, so the plain rings are turned to match: the paths meet under non-zero fill.
+    const holes = source[RENDER_HOLES];
+    if (holes?.length) {
+      paths.push(...difference([path], holes.map((hole) => toClipperPath(hole, CLIPPER_SCALE))));
+      continue;
+    }
+    if (!ClipperLib.Clipper.Orientation(path)) path.reverse();
+    paths.push(path);
   }
   const entries = paths.map((path) => ({ path, box: boxOf([path]) }));
   coverage.byElevation.set(elevation, entries);

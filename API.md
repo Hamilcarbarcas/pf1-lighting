@@ -210,6 +210,8 @@ effects can be stacked on a single target.
 | `await api.lights.clearAll(anchor)` | Remove every effect. Returns how many were removed |
 | `api.lights.list(anchor)` | The effect records currently on an anchor |
 | `await api.lights.place(point, options)` | Create an `AmbientLight`. **Not an effect** — see below |
+| `api.lights.isLit(item)` | `true` while an item burns: a token HUD light burns as it, or an effect names it as `source` |
+| `api.lights.isLightItem(item)` | `true` for an item this module can light: the light-items table names it, or it carries its own lit light |
 
 `anchor` takes a `Token`, `TokenDocument`, token id, `Tile`, `MeasuredTemplate`, or an array of any
 of them. It can also accept an `Actor`, which will apply to all linked tokens (primary use case for
@@ -327,6 +329,11 @@ the vision source, cached the same way as the provider, returning triangles over
 Depths are interpolated linearly across each triangle and clamped per pixel, where triangles overlap
 the deepest wins, and where several observers see the same spot the one with the shallowest depth wins.
 Parts of the area no triangle covers draw at their lightest, as does the whole area without `depth`.
+
+`depth` may instead return an array of these, drawn in order. Each may carry `clear`, an array of
+`PIXI.Polygon`s (outer rings wound alike, holes opposite) set back to lightest before it draws, so a
+later mesh replaces the earlier ones there. Return the same `clear` array while it is unchanged.
+Older versions ignore an array and draw the area at its lightest.
 
 Register at `setup` or later; the API is published during this module's own `init`, and modules'
 `init` hooks do not run in dependency order.

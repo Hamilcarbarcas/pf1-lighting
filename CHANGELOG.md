@@ -10,6 +10,15 @@
 ## Unreleased
 
 ### Added
+- **Withheld depth in stages**: a depth provider may return several meshes drawn in order, each clearing
+  areas first (pf1-cover-and-sight's umbras on raised floors). See API.md, *Withheld regions*.
+- **`api.lights.isLit(item)` and `api.lights.isLightItem(item)`**: whether an item is burning now,
+  and whether it's an item this module can light. For other modules (astora-mod's improvised
+  weapons: a torch only deals fire while lit).
+- **A lit item keeps burning when it changes hands.** A torch or lantern lit from the token HUD
+  follows its item when the item is given away, dropped on the map, or looted from a pile (Item
+  Piles), with the burn clock carried over. Dropping a lit item used to leave its light on the
+  bearer; now it goes out there and comes on where the item lands.
 - **A light button on the tile HUD** (GM): pick a preset and the tile gives that light until it is put
   out. It moves, rotates, copies, and is deleted with the tile, and a hidden tile gives none. A **Light**
   tab on the tile's configuration sets a preset or a custom light, offered first in the list as
@@ -75,6 +84,19 @@
   than each at its own pace. A view that is quick to cut doesn't wait, and neither does a token that jumps or stops.
 
 ### Fixed
+- **Spill stays inside the room.** A door or window standing a little outside its room's region
+  (a tent door outside the tent region's outline) spilled light out into the open instead of in,
+  drawing rings of light around it and splitting nearby lights into visible pieces.
+- **No lines across a light with something inside it.** A darkness, a dark room, or anything else
+  wholly inside a light's reach used to cut the light into pieces, and the cut showed as a line on
+  a light with a color or an animation. The light is now drawn in one piece with a hole. Where a
+  light is still split, every piece keeps its coloration technique, luminosity, saturation,
+  contrast, shadows and alpha.
+- **No light band along an umbra's far edge.** With *Light shows on obstructed ground* on, the
+  shallow end of a wall umbra (pf1-cover-and-sight) drew brighter than the ground beside it, most
+  visibly inside a fog region. Obstructed ground is now drawn from its real light like ground in view,
+  dimmed by how hidden it is. Also, while any umbra was on screen, fog was drawn too thin at every
+  vision edge and inside fog regions.
 - **Fog now dims the ground behind a low wall.** Ground that a low wall hides, seen past it, ignored
   attenuated ground (astora-mod's natural fog) and showed through it as a bright patch. The two now
   stack: the fog dims that ground on top of the wall's own fade.

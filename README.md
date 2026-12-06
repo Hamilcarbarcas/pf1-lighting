@@ -281,6 +281,10 @@ If fuel is set to be removed automatically, lights are extinguished when fuel is
 
 A stack of fuel that runs out is set to zero rather than deleted.
 
+A light lit from an item goes with the item. Hand a lit torch over, drop it on the map, or loot it
+from a pile (Item Piles), and it stays lit on whoever or whatever has it now, with its burn time
+carried over. Moving one torch out of a stack leaves the light where it was.
+
 Many basic light items are already configured to be recognized by this system. **Edit Light Sources** 
 in the mod's settings allows for custom registration of more items.
 

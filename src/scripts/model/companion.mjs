@@ -214,6 +214,8 @@ function toRecord(effect = {}) {
 
   if (effect.expires !== undefined) record.expires = effect.expires;
   if (effect.fuel) record.fuel = effect.fuel;
+  // The light item this burns as, so the light can follow it to another bearer (§12.8.1).
+  if (effect.item) record.item = effect.item;
   // Lit from the anchor's own configuration (§12.9.4), so the HUD can mark it and a config edit can follow.
   if (effect.configured) record.configured = true;
   return record;

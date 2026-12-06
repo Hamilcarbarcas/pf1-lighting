@@ -110,6 +110,35 @@ function area(polygon) {
 }
 
 /**
+ * One emitter's `clip` cells as the shapes to draw: a piece of a holed ring (`cell.whole`, from
+ * `field.sourcePieces`) is drawn as that ring with its holes, once, and any other cell as itself.
+ *
+ * @remarks
+ * DESIGN.md §6.2.1, "Holes instead of cuts" (2026-12-06). The pieces of one ring share a domain and
+ * so a base, which is what makes the first piece's zones right for the whole.
+ *
+ * @returns {{cell: object, polygon: PIXI.Polygon, holes: PIXI.Polygon[]|null, size: number}[]}
+ *   Largest first
+ */
+function drawUnits(cells) {
+  const units = [];
+  const byWhole = new Map();
+  for (const cell of cells) {
+    const whole = cell.whole;
+    if (!whole?.holes?.length) {
+      units.push({ cell, polygon: cell.polygon, holes: null, size: area(cell.polygon) });
+      continue;
+    }
+    if (byWhole.has(whole)) continue;
+    const size = area(whole.outer) - whole.holes.reduce((sum, hole) => sum + area(hole), 0);
+    const unit = { cell, polygon: whole.outer, holes: whole.holes, size };
+    byWhole.set(whole, unit);
+    units.push(unit);
+  }
+  return units.sort((a, b) => b.size - a.size);
+}
+
+/**
  * How hard a darkness source should darken, 0..1 — currently all-or-nothing.
  *
  * @remarks
@@ -310,12 +339,17 @@ export function rebuild({ force = false } = {}) {
     touched.add(source);
 
     // Largest piece to the real source; the rest become clones carrying the same animation config,
-    // so a split torch still flickers as one torch (§6.2.4).
-    cells.sort((a, b) => area(b.polygon) - area(a.polygon));
-    const [primary, ...rest] = cells;
-    const split = cells.length > 1;
+    // so a split torch still flickers as one torch (§6.2.4). A piece of a holed ring is drawn as the
+    // ring, holes and all, so a tent or a darkness inside a light no longer cuts it (§6.2.1).
+    const units = drawUnits(cells);
+    const [primaryUnit, ...rest] = units;
+    const primary = primaryUnit.cell;
+    // Holes need hard edges too: the soft-edge passes cannot take them (`clip.meshWithHoles`).
+    const split = (units.length > 1) || !!primaryUnit.holes;
 
-    if (clip.assign(source, primary.clipped ? primary.polygon : null)) restage.add(source);
+    if (clip.assign(source, primary.clipped ? primaryUnit.polygon : null, primary.clipped ? primaryUnit.holes : null)) {
+      restage.add(source);
+    }
     // The other half of the hide below: a source put out on one rebuild and lit again on the next
     // has to be told, or it stays dark for the rest of the session. Every per-source flag this file
     // sets needs both directions — the same rule as `pool.fill`'s. Restaged on change, since a
@@ -345,12 +379,13 @@ export function rebuild({ force = false } = {}) {
       restage.add(source);
     }
 
-    for (const cell of rest) {
+    for (const { cell, polygon, holes } of rest) {
       clones++;
       const zones = zonesFor(cell);
       const clone = pool.fill({
         kind: "light",
-        polygon: cell.polygon,
+        polygon,
+        holes,
         x: source.x,
         y: source.y,
         elevation: source.elevation ?? 0,
@@ -384,6 +419,9 @@ export function rebuild({ force = false } = {}) {
         // and the cut shows as a beat rather than a line.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        // Coloration, luminosity and the rest: without them the clone drew at the class defaults and
+        // the cut showed as an arc on any light set otherwise (2026-12-06). See `pool.LOOK_KEYS`.
+        look: source.data,
         // Passed in, not set afterwards. `_initializeSoftEdges` runs inside `initialize()`, so the
         // old `clip.setHardEdges(clone, true)` here landed a rebuild too late — and on a pooled
         // source it then never cleared. See the note in `pool.fill`.
@@ -437,6 +475,7 @@ export function rebuild({ force = false } = {}) {
       // Harmless while `reduced` stays unreachable under the `darkness` preset.
       attenuation: cell.emitter.source.data?.attenuation,
       color: cell.emitter.source.data?.color ?? null,
+      look: cell.emitter.source.data,
     });
   }
 
@@ -501,6 +540,7 @@ export function rebuild({ force = false } = {}) {
         // clones had before they carried `animation`.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        look: source.data,
       });
     }
   }

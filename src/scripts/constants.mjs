@@ -62,6 +62,18 @@ export const RENDER_SHAPE = "pf1LightingRenderShape";
 export const CLIP = "pf1LightingClip";
 
 /**
+ * Holes in a source's clip, and in the shape it is drawn with: rings inside it that it must not
+ * draw. DESIGN.md §6.2.1, "Holes instead of cuts" (2026-12-06).
+ *
+ * A source shape is one ring, so a cell with a hole in it (a tent, or a darkness, wholly inside a
+ * light) used to be cut into hole-free pieces, one source each, and the cut showed as a line across
+ * the light. The holes ride beside the ring instead: `clip.mjs` meshes them and draws them into the
+ * visibility mask, and `pool.fill` takes them for a clone.
+ */
+export const CLIP_HOLES = "pf1LightingClipHoles";
+export const RENDER_HOLES = "pf1LightingRenderHoles";
+
+/**
  * A per-source Foundry lighting level, overriding the class default.
  *
  * Needed because `_dimLightingLevel` / `_brightLightingLevel` are read off the

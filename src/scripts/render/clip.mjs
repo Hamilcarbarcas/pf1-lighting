@@ -19,12 +19,14 @@
 
 import {
   CLIP,
+  CLIP_HOLES,
   HARD_EDGES,
   HIDDEN,
   LEVEL,
   BAND_LEVEL,
   DARK_ANIMATION,
   MODULE_ID,
+  RENDER_HOLES,
   RENDER_SHAPE,
   STRENGTH,
   TIERS,
@@ -88,11 +90,32 @@ export function patchVisibility() {
   const original = proto.refreshVisibility;
   proto.refreshVisibility = function pf1LightingRefreshVisibility(...args) {
     const swapped = [];
+    // Shapes drawn with holes (`RENDER_HOLES`), keyed by the shape object core will hand `drawShape`.
+    const holed = new Map();
     for (const source of canvas.effects?.lightSources?.values() ?? []) {
-      const render = source[HIDDEN] ? NOTHING : source[RENDER_SHAPE];
+      const render = source[HIDDEN] ? NOTHING : (source[RENDER_SHAPE] ?? (source[RENDER_HOLES] ? source.shape : null));
       if (!render) continue;
       swapped.push([source, source.shape]);
       source.shape = render;
+      if (!source[HIDDEN] && source[RENDER_HOLES]?.length) holed.set(render, source[RENDER_HOLES]);
+    }
+    // Core draws each light with `drawShape(lightSource.shape)` (`groups/visibility.mjs:542-562`),
+    // which takes one ring. So for this call only, a holed shape is followed by its holes in PIXI's
+    // hole mode, which attaches them to the shape just drawn. Without it a light drawn with holes
+    // would still reveal the ground inside them: a darkness inside a torch, explored as if lit.
+    const owner = holed.size ? drawShapeOwner() : null;
+    const drawShape = owner?.drawShape;
+    if (owner) {
+      owner.drawShape = function pf1LightingDrawShape(shape) {
+        const result = drawShape.call(this, shape);
+        const holes = this._holeMode ? null : holed.get(shape);
+        if (holes) {
+          this.beginHole();
+          for (const hole of holes) drawShape.call(this, hole);
+          this.endHole();
+        }
+        return result;
+      };
     }
     try {
       return original.apply(this, args);
@@ -101,8 +124,73 @@ export function patchVisibility() {
       // shape would break `testPoint` and the model with it — the failure §6.2.4 exists to prevent,
       // arrived at from the other direction.
       for (const [source, shape] of swapped) source.shape = shape;
+      if (owner) owner.drawShape = drawShape;
     }
   };
+}
+
+/** The prototype that defines `drawShape` for the visibility mask's `PIXI.LegacyGraphics`. */
+function drawShapeOwner() {
+  let proto = (PIXI.LegacyGraphics ?? PIXI.Graphics)?.prototype;
+  while (proto && !Object.hasOwn(proto, "drawShape")) proto = Object.getPrototypeOf(proto);
+  return proto ?? null;
+}
+
+/**
+ * Mesh a light's ring with holes in it, as `PointEffectSourceMixin#_updateGeometry` meshes a ring
+ * with none (`point-effect-source.mjs:173-189`) at zero edge offset.
+ *
+ * @remarks
+ * `PolygonMesher` takes one ring, but at zero offset all it does is `earcut` that ring and write
+ * depth 1 everywhere (`polygon-mesher.mjs:143-146`, `:288-295`). `earcut` takes hole indices, so the
+ * holed mesh is the same mesh with the holes left out: same normalized vertices, same depth, same
+ * buffer layout. Hard edges only, and the renderer forces them on any source given holes, since
+ * the soft-edge offsetting passes are what cannot take holes.
+ *
+ * @returns {boolean} False where it cannot mesh this, for the caller to fall back to core
+ */
+function meshWithHoles(source, ring, holes) {
+  const { x, y } = source.shape.origin;
+  const radius = source.shape.config?.radius ?? 0;
+  if (!(radius > 0) || ((ring?.points?.length ?? 0) < 6)) return false;
+
+  const flat = Array.from(ring.points);
+  const holeIndices = [];
+  for (const hole of holes) {
+    if ((hole?.points?.length ?? 0) < 6) continue;
+    holeIndices.push(flat.length / 2);
+    for (const value of hole.points) flat.push(value);
+  }
+  const count = flat.length / 2;
+  // `PolygonMesher` writes a 16-bit index buffer; keep to it.
+  if (count > 65535) return false;
+
+  const indices = new Uint16Array(PIXI.utils.earcut(flat, holeIndices, 2));
+  const vertices = new Float32Array(flat.length);
+  for (let i = 0; i < flat.length; i += 2) {
+    vertices[i] = (flat[i] - x) / radius;
+    vertices[i + 1] = (flat[i + 1] - y) / radius;
+  }
+  const depth = new Float32Array(count).fill(1);
+
+  let geometry = source._geometry;
+  if (geometry) {
+    geometry.getBuffer("aVertexPosition").update(vertices);
+    geometry.getIndex().update(indices);
+    geometry.getBuffer("aDepthValue").update(depth);
+  } else {
+    geometry = source._geometry = new PIXI.Geometry()
+      .addAttribute("aVertexPosition", vertices, 2)
+      .addAttribute("aTextureCoord", [0, 0, 1, 0, 1, 1, 0, 1], 2)
+      .addAttribute("aDepthValue", depth, 1)
+      .addIndex(indices);
+  }
+
+  const b = ring.bounds instanceof PIXI.Rectangle ? ring.bounds : ring.getBounds();
+  const bounds = new PIXI.Rectangle((b.x - x) / radius, (b.y - y) / radius, b.width / radius, b.height / radius);
+  if (geometry.bounds) geometry.bounds.copyFrom(bounds);
+  else geometry.bounds = bounds;
+  return true;
 }
 
 /**
@@ -343,7 +431,7 @@ export function setStrength(source, strength, animationOnly = false) {
  * @param {PIXI.Polygon|null} polygon
  * @returns {boolean} Whether the assignment changed anything
  */
-export function assign(source, polygon) {
+export function assign(source, polygon, holes = null) {
   // Identity only, and deliberately not compared against `source.shape`. An earlier version
   // filtered out a self-clip by testing `polygon !== source.shape`, which reads as a tidy
   // optimisation and is a feedback loop: re-initialising a source reallocates `shape`, so the test's
@@ -352,8 +440,12 @@ export function assign(source, polygon) {
   //
   // Whether a cell is a real clip is a fact about how `field()` built it, so `field()` states it —
   // `cell.clipped` — and the caller passes `null` when it is false.
-  if (source[CLIP] === polygon) return false;
+  //
+  // Holes by identity too: the field hands back the same array for an unchanged cell (§9.13's memo).
+  const nextHoles = polygon && holes?.length ? holes : null;
+  if ((source[CLIP] === polygon) && ((source[CLIP_HOLES] ?? null) === nextHoles)) return false;
   source[CLIP] = polygon ?? null;
+  source[CLIP_HOLES] = nextHoles;
   return true;
 }
 
@@ -629,8 +721,9 @@ export function applyMixin() {
         this[RENDER_SHAPE] = null;
 
         // Synthetic sources carry their own geometry already; clipping them again applies the cell
-        // to itself.
+        // to itself. Their holes are `pool.fill`'s to set.
         if (isSynthetic(this)) return;
+        this[RENDER_HOLES] = null;
 
         const clip = this[CLIP];
         if (!clip || (clip.points?.length ?? 0) < 6) return;
@@ -645,6 +738,8 @@ export function applyMixin() {
         // version emptied a shape the model held a reference to, removing that suppressor from the
         // field and blanking all the others.
         this[RENDER_SHAPE] = base.applyConstraint(clip);
+        // The holes need no constraint: the cell they were cut from lies inside the swept shape.
+        this[RENDER_HOLES] = this[CLIP_HOLES]?.length ? this[CLIP_HOLES] : null;
       }
 
       /**
@@ -658,6 +753,9 @@ export function applyMixin() {
        */
       _updateGeometry() {
         const render = this[RENDER_SHAPE];
+        // A cell with holes, drawn whole rather than cut into pieces (§6.2.1). Real or synthetic.
+        const holes = this[RENDER_HOLES];
+        if (holes?.length && meshWithHoles(this, render ?? this.shape, holes)) return;
         if (!render) return super._updateGeometry();
 
         const shape = this.shape;

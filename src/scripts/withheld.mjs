@@ -30,8 +30,9 @@ const registry = createRegistry("withheld");
  * @param {string} [options.treatment]  One of {@link TREATMENTS}; `unseen` by default. `obstructed`
  *   needs both layers (§4.3.5)
  * @param {(source: PointVisionSource) => {points: ArrayLike<number>, depths: ArrayLike<number>,
- *   indices: ArrayLike<number>}|null} [options.depth]  Obstructed only: triangles over the regions,
- *   one depth per vertex (0 lightest, 1 or more ordinary fog), interpolated linearly (§4.3.5)
+ *   indices: ArrayLike<number>}|object[]|null} [options.depth]  Obstructed only: triangles over the
+ *   regions, one depth per vertex (0 lightest, 1 or more ordinary fog), interpolated linearly. An array
+ *   draws in order, each mesh first resetting its `clear` polygons to lightest (§4.3.5)
  * @returns {() => void} Unregisters
  */
 export const register = registry.register;

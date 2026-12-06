@@ -68,6 +68,10 @@ function pathOf(polygon) {
   return path;
 }
 
+/** A drawable depth mesh, with one depth per vertex. */
+const isDepthMesh = (mesh) => !!mesh?.points?.length && !!mesh.indices?.length
+  && (mesh.depths?.length === mesh.points.length / 2);
+
 const EMPTY_COLLECTED = Object.freeze({
   light: [], lightElevations: [], sight: [], every: [], everyPolygons: [],
   unseen: [], unseenPolygons: [], obstructed: [], byProvider: Object.freeze({}),
@@ -202,8 +206,9 @@ export function createRegistry(name) {
   }
 
   /**
-   * §4.3.5: every depth mesh registered for one observer, `{points, depths, indices}` each. Fails open
-   * per provider: a provider that throws or returns nothing leaves its regions at their lightest.
+   * §4.3.5: every depth mesh registered for one observer: `{points, depths, indices}`, or an array of
+   * them for a provider that draws in stages, each mesh with an optional `clear`. Fails open per
+   * provider: one that throws or returns nothing leaves its regions at their lightest.
    */
   function collectDepth(source) {
     if (!providers.size || !source?.los) return [];
@@ -223,9 +228,14 @@ export function createRegistry(name) {
         }
         continue;
       }
-      if (!mesh?.points?.length || !mesh.indices?.length) continue;
-      if (mesh.depths?.length !== mesh.points.length / 2) continue;
-      value.push(mesh);
+      if (!Array.isArray(mesh)) {
+        if (isDepthMesh(mesh)) value.push(mesh);
+        continue;
+      }
+      const stages = mesh.filter(isDepthMesh);
+      // One stage has nothing before it to clear, so it is an ordinary mesh.
+      if (stages.length === 1) value.push(stages[0]);
+      else if (stages.length) value.push(stages);
     }
     depthCache.set(source, { los: source.los, generation, value });
     return value;
