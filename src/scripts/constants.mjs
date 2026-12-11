@@ -194,6 +194,21 @@ export function passesLight(edge) {
 }
 
 /**
+ * Is this edge a side of a raised surface rather than a wall? DESIGN.md §3.4.4.
+ *
+ * @remarks
+ * pf1-cover-and-sight's *Solid* tiles put a ring of light-blocking `wall` edges around a tile's art,
+ * from the floor up to its elevation, owned by a stand-in object that carries the `tile`. Spill is
+ * planar ambient (§3.6), so to it that ring reads as a sealed room the size of a table, and the
+ * tabletop never gets the room's spill. Spill steps over these edges and paints the top like the
+ * floor around it. Core lights and vision still read them through wall-height as before.
+ *
+ * Duck-typed on the owner's `tile`, the shape that module documents for its stand-in, so this
+ * module takes no dependency on it. A real Wall placeable has no `tile`.
+ */
+export const isRaisedSurfaceSide = (edge) => Boolean(edge?.object?.tile);
+
+/**
  * The sight-edge priority ladder: edge rank by tier, darker regions ranking higher.
  * DESIGN.md §4.3, §4.5.2.
  *

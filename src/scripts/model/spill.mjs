@@ -57,7 +57,7 @@
  * called last for exactly this reason.
  */
 
-import { MODULE_ID, passesLight } from "../constants.mjs";
+import { MODULE_ID, isRaisedSurfaceSide, passesLight } from "../constants.mjs";
 import {
   CLIPPER_SCALE,
   containsPoint,
@@ -268,6 +268,8 @@ function blockedBetween(a, b, self) {
   for (const edge of collection.getEdges(bounds, { includeOuterBounds: false })) {
     if (edge === self || !edge.a || !edge.b) continue;
     if (passesLight(edge)) continue;
+    // §3.4.4: a table against the window does not shut it.
+    if (isRaisedSurfaceSide(edge)) continue;
     if (edge.direction && edge.orientPoint(a) === edge.direction) continue;
     if (foundry.utils.lineSegmentIntersects(a, b, edge.a, edge.b)) return true;
   }

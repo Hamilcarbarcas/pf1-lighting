@@ -79,7 +79,7 @@
  * `areas` is deliberately not here yet — see the note on {@link ladder}.
  */
 
-import { MODULE_ID, passesLight } from "../constants.mjs";
+import { MODULE_ID, isRaisedSurfaceSide, passesLight } from "../constants.mjs";
 import { TIER } from "./tiers.mjs";
 
 export const SETTING_CELL = "spillCellSize";
@@ -351,6 +351,8 @@ export function blockingLinks(grid, { skip = null, links = emptyLinks(grid) } = 
 
   for (const edge of canvas?.edges?.values() ?? []) {
     if (passesLight(edge)) continue;
+    // §3.4.4: a Solid tile's sides are a raised surface, not a room boundary.
+    if (isRaisedSurfaceSide(edge)) continue;
     if (!edge.a || !edge.b) continue;
     if (skip?.(edge)) continue;
     edges++;

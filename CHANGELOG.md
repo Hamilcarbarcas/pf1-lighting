@@ -43,6 +43,12 @@
   brightest point and the light-level target the brightest square. New `"majority"` value of
   `api.SAMPLE`, now the default; `"center"`, `"min"`, and `"max"` still work when asked for.
 
+### Fixed
+- **Light spill reaches raised tiles.** A tile marked *Solid* (pf1-cover-and-sight) above elevation 0,
+  such as a table, stayed dark in a room lit by spill: its walls sealed it off like a tiny room. Spill
+  now passes over a Solid tile's sides and lights its top like the floor around it, and a Solid tile
+  against a window no longer shuts the window. Lights and vision still treat the sides as walls.
+
 ### Added
 - **Who could see a token along its path** (`api.perceivedAlong`, documented in API.md): for each
   observer, which points of a move it could have seen the token at, with the light level and distance
