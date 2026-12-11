@@ -47,7 +47,9 @@
 - **Light spill reaches raised tiles.** A tile marked *Solid* (pf1-cover-and-sight) above elevation 0,
   such as a table, stayed dark in a room lit by spill: its walls sealed it off like a tiny room. Spill
   now passes over a Solid tile's sides and lights its top like the floor around it, and a Solid tile
-  against a window no longer shuts the window. Lights and vision still treat the sides as walls.
+  against a window no longer shuts the window. Only tiles no higher than the opening the light comes
+  through (its wall-height top) and the region it spills into (its top elevation) are lit this way, so
+  roofs still block spill. Lights and vision still treat the sides as walls.
 
 ### Added
 - **Who could see a token along its path** (`api.perceivedAlong`, documented in API.md): for each

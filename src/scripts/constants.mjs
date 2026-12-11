@@ -208,6 +208,22 @@ export function passesLight(edge) {
  */
 export const isRaisedSurfaceSide = (edge) => Boolean(edge?.object?.tile);
 
+/** A raised surface's top in scene units: the stand-in's wall-height top, else the tile's elevation. */
+function raisedSurfaceTop(edge) {
+  const owner = edge.object;
+  const top = owner.document?.flags?.["wall-height"]?.top ?? owner.tile?.document?.elevation;
+  return top === null || top === undefined ? NaN : Number(top);
+}
+
+/**
+ * Does spill step over this edge? Only a raised surface's side, and only when its top is at or below
+ * `cap`, the highest surface the spill can reach. §3.4.4. An unreadable top steps over.
+ */
+export function spillStepsOver(edge, cap = Infinity) {
+  if (!isRaisedSurfaceSide(edge)) return false;
+  return !(raisedSurfaceTop(edge) > cap);
+}
+
 /**
  * The sight-edge priority ladder: edge rank by tier, darker regions ranking higher.
  * DESIGN.md §4.3, §4.5.2.

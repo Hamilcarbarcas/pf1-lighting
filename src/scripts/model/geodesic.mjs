@@ -79,7 +79,7 @@
  * `areas` is deliberately not here yet — see the note on {@link ladder}.
  */
 
-import { MODULE_ID, isRaisedSurfaceSide, passesLight } from "../constants.mjs";
+import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
 import { TIER } from "./tiers.mjs";
 
 export const SETTING_CELL = "spillCellSize";
@@ -344,15 +344,17 @@ export const emptyLinks = (grid) => ({
  * {@link passesLight}, the module's one answer, shared with `spill.isAperture` and
  * `render/wall-mask.mjs` — an aperture can never both seed a fill and block it, by construction
  * rather than by two comparisons agreeing.
+ *
+ * `surfaceCap`: a raised surface's sides no higher than this are stepped over (§3.4.4).
  */
-export function blockingLinks(grid, { skip = null, links = emptyLinks(grid) } = {}) {
+export function blockingLinks(grid, { skip = null, links = emptyLinks(grid), surfaceCap = Infinity } = {}) {
   let edges = 0;
   let cut = 0;
 
   for (const edge of canvas?.edges?.values() ?? []) {
     if (passesLight(edge)) continue;
-    // §3.4.4: a Solid tile's sides are a raised surface, not a room boundary.
-    if (isRaisedSurfaceSide(edge)) continue;
+    // §3.4.4: a Solid tile low enough for the spill to reach is a surface, not a room boundary.
+    if (spillStepsOver(edge, surfaceCap)) continue;
     if (!edge.a || !edge.b) continue;
     if (skip?.(edge)) continue;
     edges++;
@@ -1053,8 +1055,9 @@ export function coneSpeed(grid, { a, b, normal, halfAngle, graze }) {
  * @param {PIXI.Polygon[]} [options.region] - The enclosing interior; the fill will not leave it
  * @param {number} [options.halfAngle] - Radians; omit for no cone
  * @param {number} [options.graze] - Speed at 90° off the normal; 1 disables the cone
+ * @param {number} [options.surfaceCap] - Highest raised surface the spill reaches (§3.4.4)
  */
-export function fill({ a, b, normal, steps, region = null, halfAngle = null, graze = 1 }) {
+export function fill({ a, b, normal, steps, region = null, halfAngle = null, graze = 1, surfaceCap = Infinity }) {
   const t0 = performance.now();
   const feetToPixels = canvas?.dimensions?.distancePixels ?? 1;
   const reach = reachOf(steps) * feetToPixels;
@@ -1069,7 +1072,7 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
   };
   const grid = makeGrid(rect, cell);
 
-  const { links, edges, cut } = blockingLinks(grid);
+  const { links, edges, cut } = blockingLinks(grid, { surfaceCap });
   // After the walls, not before. Both cut into the same link set and the operation is idempotent, so
   // order does not change the result — but a region outline running along a wall then costs nothing,
   // since those links are already cut.
@@ -1132,8 +1135,9 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
  * @param {{a: object, b: object, normal: object, offset: number, depth?: number}[]} options.seedGroups
  * @param {{tier: number, from: number, until: number}[]} options.steps
  * @param {PIXI.Polygon[]} [options.region]
+ * @param {number} [options.surfaceCap] - Highest raised surface the spill reaches (§3.4.4)
  */
-export function fillRoom({ seedGroups, steps, region = null }) {
+export function fillRoom({ seedGroups, steps, region = null, surfaceCap = Infinity }) {
   const t0 = performance.now();
   if (!seedGroups?.length) return null;
 
@@ -1162,7 +1166,7 @@ export function fillRoom({ seedGroups, steps, region = null }) {
     cell
   );
 
-  const { links, edges, cut } = blockingLinks(grid);
+  const { links, edges, cut } = blockingLinks(grid, { surfaceCap });
   const boundary = region ? cutRegionBoundary(grid, links, region) : 0;
 
   const seeds = [];

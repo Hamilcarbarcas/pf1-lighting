@@ -57,7 +57,7 @@
  * called last for exactly this reason.
  */
 
-import { MODULE_ID, isRaisedSurfaceSide, passesLight } from "../constants.mjs";
+import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
 import {
   CLIPPER_SCALE,
   containsPoint,
@@ -256,8 +256,9 @@ const reject = (why) => {
  * @param {Point} a
  * @param {Point} b
  * @param {Edge} self The aperture under test, which cannot occlude itself
+ * @param {number} [surfaceCap] Raised surfaces no higher than this do not occlude (§3.4.4)
  */
-function blockedBetween(a, b, self) {
+function blockedBetween(a, b, self, surfaceCap = Infinity) {
   const collection = canvas?.edges;
   if (typeof collection?.getEdges !== "function") return false;
 
@@ -268,8 +269,8 @@ function blockedBetween(a, b, self) {
   for (const edge of collection.getEdges(bounds, { includeOuterBounds: false })) {
     if (edge === self || !edge.a || !edge.b) continue;
     if (passesLight(edge)) continue;
-    // §3.4.4: a table against the window does not shut it.
-    if (isRaisedSurfaceSide(edge)) continue;
+    // §3.4.4: a table against the window does not shut it; a roof does.
+    if (spillStepsOver(edge, surfaceCap)) continue;
     if (edge.direction && edge.orientPoint(a) === edge.direction) continue;
     if (foundry.utils.lineSegmentIntersects(a, b, edge.a, edge.b)) return true;
   }
@@ -323,6 +324,31 @@ function spillTierAt(point, sceneTier) {
   return resolveTier(B, { suppressed: applied, floor: winner?.floor });
 }
 
+
+/** Top of the wall an opening is cut in, from wall-height; unbounded without it. §3.4.4. */
+function openingTop(edge) {
+  const wallHeight = globalThis.WallHeight;
+  if (!edge?.object || typeof wallHeight?.getWallBounds !== "function") return Infinity;
+  if (!game.modules.get("wall-height")?.active) return Infinity;
+  try {
+    const top = Number(wallHeight.getWallBounds(edge.object)?.top);
+    return Number.isFinite(top) ? top : Infinity;
+  } catch (_) {
+    return Infinity;
+  }
+}
+
+/** Lowest finite top among the room's regions; a `null` top is unbounded. §3.4.4. */
+function roomTop(enclosing) {
+  let top = Infinity;
+  for (const area of enclosing) {
+    const raw = area.region?.elevation?.top;
+    if (raw === null || raw === undefined) continue;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value < top) top = value;
+  }
+  return top;
+}
 
 /* -------------------------------------------- */
 /*  One window                                  */
@@ -386,6 +412,17 @@ export function apertureInfo(candidate, sceneTier = sceneAmbientTier()) {
   // darker than the room, no window on the scene qualifies.
   if (tierPlus === tierMinus) return reject("sameAmbient");
 
+  // Inward points at the darker side; the brighter side is where the light comes from.
+  const inwardSign = tierPlus < tierMinus ? 1 : -1;
+  const n = { x: f.n.x * inwardSign, y: f.n.y * inwardSign };
+  const inside = inwardSign > 0 ? plus : minus;
+  const outside = inwardSign > 0 ? minus : plus;
+  const interiorTier = Math.min(tierPlus, tierMinus);
+
+  // The regions that make this room an interior. Clipping to them stops the spill leaking back out
+  // of its own window, and is the only non-wall trim in the construction.
+  const enclosing = areas.areas().filter((area) => !area.derived && areas.covers(area, inside));
+
   // The ambients must be separated by this edge, not merely differ across it (2026-08-28: exterior
   // walls of an interior space intersecting a wall outside caused light to leak in, and moving those
   // outer walls away from the room cleared it).
@@ -401,14 +438,10 @@ export function apertureInfo(candidate, sceneTier = sceneAmbientTier()) {
   // The honest test is neither the border nor the differential alone: can light actually get from
   // one sample to the other? The aperture is excluded by name, so the answer is about what stands
   // behind it: a real window sees nothing between its probes; a wall behind a wall sees the wall.
-  if (blockedBetween(plus, minus, edge)) return reject("occluded");
-
-  // Inward points at the darker side; the brighter side is where the light comes from.
-  const inwardSign = tierPlus < tierMinus ? 1 : -1;
-  const n = { x: f.n.x * inwardSign, y: f.n.y * inwardSign };
-  const inside = inwardSign > 0 ? plus : minus;
-  const outside = inwardSign > 0 ? minus : plus;
-  const interiorTier = Math.min(tierPlus, tierMinus);
+  //
+  // §3.4.4: the highest raised surface this opening lights, the lower of its wall's top and the room's.
+  const surfaceCap = Math.min(openingTop(edge), roomTop(enclosing));
+  if (blockedBetween(plus, minus, edge, surfaceCap)) return reject("occluded");
 
   const spillTier = spillTierAt(outside, sceneTier);
   if (spillTier === null) return reject("noAmbientEmitter");
@@ -423,9 +456,6 @@ export function apertureInfo(candidate, sceneTier = sceneAmbientTier()) {
   const floor = Math.max(interiorTier + 1, TIER.DIM);
   if (spillTier < floor) return reject("belowDim");
 
-  // The regions that make this room an interior. Clipping to them stops the spill leaking back out
-  // of its own window, and is the only non-wall trim in the construction.
-  const enclosing = areas.areas().filter((area) => !area.derived && areas.covers(area, inside));
   if (!enclosing.length) return reject("noEnclosingRegion");
   const regionPaths = union(enclosing.flatMap((area) => areas.pathsFor(area, SCALE)));
   if (!regionPaths.length) return reject("emptyRegion");
@@ -451,6 +481,7 @@ export function apertureInfo(candidate, sceneTier = sceneAmbientTier()) {
     interiorTier,
     spillTier,
     floor,
+    surfaceCap,
     regionIds,
     regionPaths,
     regionPolygons: fromClipperPaths(regionPaths, SCALE),
@@ -598,10 +629,12 @@ function roomsOf(sceneTier) {
     const key = info.regionIds.join("|");
     let room = rooms.get(key);
     if (!room) {
-      room = { key, apertures: [], regionPolygons: info.regionPolygons, floor: info.floor };
+      room = { key, apertures: [], regionPolygons: info.regionPolygons, floor: info.floor, surfaceCap: -Infinity };
       rooms.set(key, room);
     }
     room.apertures.push(info);
+    // §3.4.4: one march per room, so a surface any of its openings reaches is stepped over.
+    if (info.surfaceCap > room.surfaceCap) room.surfaceCap = info.surfaceCap;
     // A room is only as bright as its darkest reading lets the ladder run — see §3.4's floor.
     if (info.floor > room.floor) room.floor = info.floor;
   };
@@ -676,6 +709,7 @@ function spillFor(room) {
     seedGroups,
     steps,
     region: room.regionPolygons,
+    surfaceCap: room.surfaceCap,
   });
   if (!fill?.dist) return { areas: [], fill };
 
