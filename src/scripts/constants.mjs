@@ -201,14 +201,14 @@ export function passesLight(edge) {
  * from the floor up to its elevation, owned by a stand-in object that carries the `tile`. Spill is
  * planar ambient (§3.6), so to it that ring reads as a sealed room the size of a table, and the
  * tabletop never gets the room's spill. Spill steps over these edges and paints the top like the
- * floor around it. Core lights and vision still read them through wall-height as before.
+ * floor around it. Core lights and vision still read them through the height filter as before.
  *
  * Duck-typed on the owner's `tile`, the shape that module documents for its stand-in, so this
  * module takes no dependency on it. A real Wall placeable has no `tile`.
  */
 export const isRaisedSurfaceSide = (edge) => Boolean(edge?.object?.tile);
 
-/** A raised surface's top in scene units: the stand-in's wall-height top, else the tile's elevation. */
+/** A raised surface's top in scene units: the stand-in's stored top (wall-height's flag), else the tile's elevation. */
 function raisedSurfaceTop(edge) {
   const owner = edge.object;
   const top = owner.document?.flags?.["wall-height"]?.top ?? owner.tile?.document?.elevation;

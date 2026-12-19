@@ -28,6 +28,7 @@
  */
 
 import { MODULE_ID, isSynthetic, passesLight } from "../constants.mjs";
+import { sceneHeightsOn, wallBounds } from "../heights.mjs";
 
 /**
  * Line width the barrier is redrawn at, as a multiple of what the blur asked for.
@@ -120,7 +121,7 @@ function* blocking() {
 }
 
 /**
- * Does wall-height give this edge a finite range, so some sources pass over or under it?
+ * Does this edge have a finite height range, so some sources pass over or under it?
  *
  * @remarks
  * Such a wall blocks one light and not another, and the mask is scene-wide, so it cannot be judged
@@ -128,15 +129,13 @@ function* blocking() {
  * global illumination from bleeding into a walled interior, where no light source's sweep would
  * ever report the wall.
  *
- * Wall-height off, or its *advanced vision* off for the scene, means it filters nothing, so nothing
- * is bounded.
+ * No height provider (pf1-cover-and-sight or wall-height), or heights off for the scene, means
+ * nothing filters sweeps by height, so nothing is bounded.
  */
 function heightBounded(edge) {
-  const wallHeight = globalThis.WallHeight;
-  if (!wallHeight?.getWallBounds || !game.modules.get("wall-height")?.active) return false;
-  if (canvas.scene?.flags?.["wall-height"]?.advancedVision === false) return false;
+  if (!sceneHeightsOn(canvas.scene)) return false;
   if (edge.type !== "wall" || !edge.object) return false;
-  const { top, bottom } = wallHeight.getWallBounds(edge.object);
+  const { top, bottom } = wallBounds(edge.object);
   return Number.isFinite(top) || Number.isFinite(bottom);
 }
 
@@ -145,8 +144,8 @@ function heightBounded(edge) {
  *
  * @remarks
  * Read from each sweep's own `edges` set (`clockwise-sweep.mjs:213`), which holds what survived
- * `_testEdgeInclusion` — wall-height's verdict included. Asking the result rather than re-deriving
- * wall-height's elevation rule means a torch below the wall and a lantern above it each answer
+ * `_testEdgeInclusion` — the height filter's verdict included. Asking the result rather than re-deriving
+ * the height provider's elevation rule means a torch below the wall and a lantern above it each answer
  * for themselves. Synthetic clones are skipped: they stand in for a real source already counted.
  */
 function keptBounded() {

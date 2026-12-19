@@ -10,6 +10,9 @@
 ## Unreleased
 
 ### Added
+- **Heights from pf1-cover-and-sight**: wall heights and token eye heights are read through
+  pf1-cover-and-sight's `api.heights`, so they keep working with Wall Height turned off. Without
+  pf1-cover-and-sight, Wall Height is read directly as before.
 - **Withheld depth in stages**: a depth provider may return several meshes drawn in order, each clearing
   areas first (pf1-cover-and-sight's umbras on raised floors). See API.md, *Withheld regions*.
 - **`api.lights.isLit(item)` and `api.lights.isLightItem(item)`**: whether an item is burning now,
@@ -44,6 +47,9 @@
   `api.SAMPLE`, now the default; `"center"`, `"min"`, and `"max"` still work when asked for.
 
 ### Fixed
+- **Wall umbras are grey to darkvision.** Unlit ground behind a low wall (pf1-cover-and-sight's umbras)
+  showed in full color to a creature with darkvision, beside grey ground. It is now grey like the rest;
+  lit ground there keeps its color.
 - **Light spill reaches raised tiles.** A tile marked *Solid* (pf1-cover-and-sight) above elevation 0,
   such as a table, stayed dark in a room lit by spill: its walls sealed it off like a tiny room. Spill
   now passes over a Solid tile's sides and lights its top like the floor around it, and a Solid tile

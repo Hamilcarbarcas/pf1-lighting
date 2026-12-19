@@ -58,6 +58,7 @@
  */
 
 import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
+import { wallBounds } from "../heights.mjs";
 import {
   CLIPPER_SCALE,
   containsPoint,
@@ -325,17 +326,9 @@ function spillTierAt(point, sceneTier) {
 }
 
 
-/** Top of the wall an opening is cut in, from wall-height; unbounded without it. §3.4.4. */
+/** Top of the wall an opening is cut in; unbounded without heights. §3.4.4. */
 function openingTop(edge) {
-  const wallHeight = globalThis.WallHeight;
-  if (!edge?.object || typeof wallHeight?.getWallBounds !== "function") return Infinity;
-  if (!game.modules.get("wall-height")?.active) return Infinity;
-  try {
-    const top = Number(wallHeight.getWallBounds(edge.object)?.top);
-    return Number.isFinite(top) ? top : Infinity;
-  } catch (_) {
-    return Infinity;
-  }
+  return edge?.object ? wallBounds(edge.object).top : Infinity;
 }
 
 /** Lowest finite top among the room's regions; a `null` top is unbounded. §3.4.4. */

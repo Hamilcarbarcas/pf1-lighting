@@ -71,6 +71,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { flag, number } from "../settings-cache.mjs";
 import { TIER, darknessTable } from "../model/tiers.mjs";
 import * as obstructed from "./obstructed.mjs";
+import { greyInputs } from "./greyscale.mjs";
 
 export const SETTING_DARKNESS_MASK = "maskDarknessByVision";
 
@@ -193,6 +194,10 @@ export function applyFowPatch() {
       pf1HasFeather: false,
       pf1FeatherTexture: PIXI.Texture.EMPTY,
       pf1ObstructedTexture: PIXI.Texture.EMPTY,
+      pf1Grey: 0,
+      pf1GreyLevels: [2 / 3, 1],
+      pf1GreyFlat: 0,
+      pf1LevelTexture: PIXI.Texture.EMPTY,
     };
 
     /** Whether the substitution took, for {@link status}. */
@@ -228,13 +233,29 @@ export function applyFowPatch() {
       if ( pf1HasObstructed ) {
         float pf1Obstructed = texture2D(pf1ObstructedTexture, vMaskTextureCoord).r * (1.0 - v);
         explored.a *= 1.0 - (pf1ObstructedMemory * pf1Obstructed);
+        // The overlay is drawn after §6.2.11's greyscale, so over obstructed ground, and the edge
+        // fade's rim beside it, it is greyed here by the same ramp.
+        if ( pf1Grey > 0.0 ) {
+          float pf1Region = texture2D(pf1ObstructedTexture, vMaskTextureCoord).g;
+          if ( pf1HasFeather ) {
+            pf1Region = max(pf1Region, clamp(texture2D(pf1FeatherTexture, vMaskTextureCoord).r * 2.0, 0.0, 1.0));
+          }
+          float pf1Level = texture2D(pf1LevelTexture, vMaskTextureCoord).r;
+          float pf1Ramp = clamp((pf1Level - pf1GreyLevels.x) / (pf1GreyLevels.y - pf1GreyLevels.x), 0.0, 1.0);
+          float pf1Luma = dot(explored.rgb, vec3(0.2126, 0.7152, 0.0722));
+          explored.rgb = mix(explored.rgb, vec3(pf1Luma), mix(pf1Ramp, 1.0, pf1GreyFlat) * pf1Grey * pf1Region);
+        }
       }`)
           .replace("uniform float pf1ExploredAlpha;", `uniform float pf1ExploredAlpha;
     uniform bool pf1HasObstructed;
     uniform float pf1ObstructedMemory;
     uniform sampler2D pf1ObstructedTexture;
     uniform bool pf1HasFeather;
-    uniform sampler2D pf1FeatherTexture;`)
+    uniform sampler2D pf1FeatherTexture;
+    uniform float pf1Grey;
+    uniform vec2 pf1GreyLevels;
+    uniform float pf1GreyFlat;
+    uniform sampler2D pf1LevelTexture;`)
         : patched;
 
       // §4.3.5's edge fade: on seen ground (`v`), core draws nothing; draw the explored overlay on the
@@ -280,6 +301,11 @@ export function applyFowPatch() {
         this.uniforms.pf1HasObstructed = !!texture;
         this.uniforms.pf1ObstructedTexture = texture ?? PIXI.Texture.EMPTY;
         this.uniforms.pf1ObstructedMemory = obstructed.memory();
+        const { strength, colour, dark, flat } = greyInputs();
+        this.uniforms.pf1Grey = (texture && obstructed.lightShows()) ? strength : 0;
+        this.uniforms.pf1GreyLevels = [colour, dark];
+        this.uniforms.pf1GreyFlat = flat;
+        this.uniforms.pf1LevelTexture = canvas.effects?.illumination?.renderTexture ?? PIXI.Texture.EMPTY;
         const feather = obstructed.featherTexture();
         this.uniforms.pf1HasFeather = !!feather;
         this.uniforms.pf1FeatherTexture = feather ?? PIXI.Texture.EMPTY;

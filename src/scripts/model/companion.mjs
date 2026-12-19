@@ -54,6 +54,7 @@ import { applyPreset, table as presetTable } from "./presets.mjs";
 import * as registry from "./registry.mjs";
 import * as socket from "../socket.mjs";
 import { isWriter } from "../ui/scene-config.mjs";
+import { eyeOf, heightsOn, isEyeSetting } from "../heights.mjs";
 
 /** Flag key on the anchor. An array; order is stable and readable. */
 export const EFFECTS_FLAG = "effects";
@@ -61,12 +62,11 @@ export const EFFECTS_FLAG = "effects";
 /** Anchors this module will attach an effect to. Bare points are refused — DESIGN.md §12.11. */
 const ANCHOR_TYPES = new Set(["Token", "Tile", "MeasuredTemplate"]);
 
-/** Owner of `Token#losHeight` and of wall top/bottom. §12.4.1. */
+/** Owner of the token and wall height flags (read through ../heights.mjs). §12.4.1. */
 const WALL_HEIGHT_ID = "wall-height";
 
 /** Does this anchor's companion emit from its bearer's eye height? §12.4.1. */
-const liftsToEyes = (doc) =>
-  doc?.documentName === "Token" && game.modules.get(WALL_HEIGHT_ID)?.active === true;
+const liftsToEyes = (doc) => doc?.documentName === "Token" && heightsOn();
 
 /* -------------------------------------------- */
 /*  Anchors                                     */
@@ -152,15 +152,14 @@ function anchorPoint(doc) {
  * The elevation an anchor's companion emits from.
  *
  * @remarks
- * DESIGN.md §12.4.1. A token's companion sits at wall-height's `losHeight`, the bearer's eye height,
- * the same height wall-height already gives a token's own light. Tiles, templates, and any token
- * without wall-height stay at the anchor's elevation. `losHeight` needs the placeable, so a token on
- * an undrawn scene falls back too.
+ * DESIGN.md §12.4.1. A token's companion sits at the bearer's eye height, the same height the height
+ * provider (pf1-cover-and-sight, or wall-height) already gives a token's own light. Tiles, templates,
+ * and any token without heights stay at the anchor's elevation.
  */
 function emitElevation(doc) {
   const base = doc.elevation ?? 0;
   if (!liftsToEyes(doc)) return base;
-  const eyes = doc.object?.losHeight;
+  const eyes = eyeOf(doc);
   return Number.isFinite(eyes) ? eyes : base;
 }
 
@@ -453,7 +452,8 @@ class Companion {
             effect: record.id,
           },
           // §12.4.1. Without it wall-height sweeps an ambient light at the *viewer's* eye height,
-          // so the bearer's eye height set above would be ignored.
+          // so the bearer's eye height set above would be ignored. pf1-cover-and-sight's own engine
+          // always sweeps a light at its own height and ignores the flag.
           ...(liftsToEyes(anchorDoc) ? { [WALL_HEIGHT_ID]: { advancedLighting: true } } : {}),
         },
       },
@@ -1008,8 +1008,8 @@ export function registerHooks() {
   // The one setting read on a per-frame path, so its value is held rather than fetched.
   Hooks.on("updateSetting", (setting) => {
     if (setting?.key === "core.visionAnimation") visionAnimation = null;
-    // wall-height's default-height settings move every token's eye height at once (§12.4.1).
-    else if (setting?.key?.startsWith(`${WALL_HEIGHT_ID}.`)) {
+    // The default token height settings move every token's eye height at once (§12.4.1).
+    else if (isEyeSetting(setting?.key)) {
       for (const uuid of liveAnchors) markMoved(fromUuidSync(uuid));
     }
   });

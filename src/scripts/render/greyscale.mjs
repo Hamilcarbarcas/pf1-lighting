@@ -83,6 +83,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { flag, number } from "../settings-cache.mjs";
 import { TIER, darknessTable } from "../model/tiers.mjs";
+import * as obstructed from "./obstructed.mjs";
 
 export const SETTING_REGIONAL_GREY = "regionalGreyscale";
 export const SETTING_FOG_GREY = "greyscaleInFog";
@@ -263,6 +264,16 @@ export function observerGreyIsFlat() {
   return (source.lightRadius ?? source.data?.lightRadius ?? 0) <= 0;
 }
 
+/**
+ * The ramp's inputs for this frame, for this filter and for the fog overlay's copy of it
+ * (`darkness-mask.mjs`), so the two grey obstructed ground alike.
+ *
+ * @returns {{strength: number, colour: number, dark: number, flat: number}}
+ */
+export function greyInputs() {
+  return { strength: observerGreyness(), ...rungs(), flat: observerGreyIsFlat() ? 1 : 0 };
+}
+
 /* -------------------------------------------- */
 /*  1. Disable every existing route             */
 /* -------------------------------------------- */
@@ -373,6 +384,8 @@ function buildFilterClass() {
     static defaultUniforms = {
       darknessTexture: null,
       visionTexture: null,
+      hasObstructed: false,
+      obstructedTexture: PIXI.Texture.EMPTY,
       screenDimensions: [1, 1],
       strength: 0,
       colourLevel: 2 / 3,
@@ -393,6 +406,8 @@ function buildFilterClass() {
   uniform sampler2D uSampler;
   uniform sampler2D darknessTexture;
   uniform sampler2D visionTexture;
+  uniform bool hasObstructed;
+  uniform sampler2D obstructedTexture;
   uniform float strength;
   uniform float colourLevel;
   uniform float darkLevel;
@@ -416,7 +431,11 @@ function buildFilterClass() {
       // (\`darkness-lighting.mjs:93\`), and the epsilon matters: the vision mask is antialiased at
       // its rim, so a strict test flickers along the polygon edge as the observer moves.
       if ( fogGrey < 1.0 ) {
-        grey *= mix(fogGrey, 1.0, step(0.001, texture2D(visionTexture, vMaskTextureCoord).r));
+        float seen = step(0.001, texture2D(visionTexture, vMaskTextureCoord).r);
+        // §4.3.5's obstructed ground is cut from the vision mask but drawn with its live light, so it
+        // is greyed as ground in view, not kept in colour as memory. Green marks the region, at any depth.
+        if ( hasObstructed ) seen = max(seen, texture2D(obstructedTexture, vMaskTextureCoord).g);
+        grey *= mix(fogGrey, 1.0, seen);
       }
 
       vec3 straight = color.rgb / color.a;
@@ -436,12 +455,16 @@ function buildFilterClass() {
      */
     apply(filterManager, input, output, clear, currentState) {
       const u = this.uniforms;
-      const { colour, dark } = rungs();
-      u.strength = observerGreyness();
+      const { strength, colour, dark, flat } = greyInputs();
+      u.strength = strength;
       u.colourLevel = colour;
       u.darkLevel = dark;
       u.fogGrey = fogGrey();
-      u.flatGrey = observerGreyIsFlat() ? 1 : 0;
+      u.flatGrey = flat;
+      // With light not showing there, obstructed ground is drawn as memory, and keeps memory's colour.
+      const mask = obstructed.lightShows() ? obstructed.activeTexture() : null;
+      u.hasObstructed = !!mask;
+      u.obstructedTexture = mask ?? PIXI.Texture.EMPTY;
       u.darknessTexture = canvas?.effects?.illumination?.renderTexture ?? PIXI.Texture.WHITE;
       u.visionTexture = canvas?.masks?.vision?.renderTexture ?? PIXI.Texture.WHITE;
       super.apply(filterManager, input, output, clear, currentState);
