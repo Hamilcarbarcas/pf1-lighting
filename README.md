@@ -5,8 +5,8 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
 **Manifest URL:** `https://github.com/Hamilcarbarcas/pf1-lighting/releases/latest/download/module.json`
 
 ## Requirements
-- Foundry VTT v13
-- PF1e system v11.10
+- Foundry VTT v14
+- PF1e system v12.0
 
 ## Contents
 
@@ -222,46 +222,42 @@ These settings do not interfere with any configuration in the token's settings.
 With **Wall Height** installed, a light effect on a token shines from the token's height, so walls
 lower than the token don't block it.
 
-### The token light button
+### Quick Light Settings
 
 Adds a **light bulb** button to the HUD of tokens.
 
-- **Click** it to open the light effect selector, or disable any current light sources if active.
+- **Left-Click** opens the light effect selector, or disables any current light sources if active.
 - **Right-click** opens the selector whether or not something is already lit, allowing to hot-swap
 between lighting effects.
 
-The selector lists **the light sources on that actor** - the torches, lanterns, etc. in its
-inventory - with the fuel remaining beside each. A source you have no fuel for is shown greyed out
-rather than hidden, so the lantern in your hand does not silently vanish from the list.
+The selector lists **light sources on that actor** with the fuel remaining beside each. A source you 
+have no fuel for is shown but greyed outn.
 
-While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is ever 
-greyed out - everything in the list is lightable.
+While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is greyed out; everything in the list is lightable.
 
-A GM gets one extra row at the top, **Any light source…**, which offers every preset and
-ignores inventory and fuel entirely.
+A GM gets one extra row at the top, **Any light source…**, which offers every preset and ignores inventory 
+and fuel entirely.
 
-A player whose actor is carrying nothing that gives light gets no button.
+An actor carrying nothing that gives light gets no button for non-GMs.
 
-### The tile light button
+#### Tile lights
 
-A GM gets the same **light bulb** button at the top of a tile's HUD, above elevation. It lists every
-preset; pick one and the tile gives that light from its center until you put it out. Click to put it
-out, right-click to swap it.
+A GM gets the same **Quick Light** button on a tile's HUD. It lists every preset and functions the 
+same as the any light source option on actors.
 
 The light moves, rotates, copies, and is deleted with the tile. While the tile is hidden it gives no light;
 the same goes for a hidden token's light effects. An invisible token still gives light.
 
-For a light of the tile's own, open the tile's configuration and pick a preset, or **Custom**, on the
-**Light** tab; the edit button opens the full light configuration. That doesn't light the tile: it adds an
-italic **As configured** row at the top of the button's list.
+Tile configuration menus now have light settings on them as well for full light settings. Lights configured
+there add an italic **As configured** row at the top of the quick light button's list.
 
-### The light badge
+### Light badges
 
 A token with a light effect on it shows a small badge on its right edge: a **flame** in the
 light's color, or a violet **moon** for darkness. Everyone who can see the token sees the badge. A
-light set up in the token's own configuration doesn't get one.
+light set up in the token's configuration menu doesn't get one.
 
-Turn it off for yourself with **Show light badge on tokens** in the module settings.
+The badge can be disabled with **Show light badge on tokens** in the module settings.
 
 ### Fuel
 
@@ -340,7 +336,7 @@ They change the scene instantaneously rather than as a gradual transition.
 
 ![Scene Lighting Buttons](assets/lighting-controls-ambient-buttons.png)
 
-A scene with **darkness locked** shows no buttons, as Foundry refuses changes to it. 
+A scene with **darkness locked** shows no buttons, as Foundry refuses changes to it.
 
 ### Interior regions
 
@@ -442,9 +438,10 @@ controls, or a hotkey (**Alt+O** by default).
 - **On** (default) - selecting a token as GM shows you what that token perceives.
 - **Off** - you keep full GM vision regardless of selected tokens
 
-With two or more sighted tokens selected, **GM vision with several tokens selected** decides what you
-see. The default is full GM vision, by far the fastest. It can instead follow the first selected
-token, or combine all of them.
+With two or more sighted tokens selected, **GM vision with several tokens selected** determines how
+the light is rendered. The default is full GM vision, but it can be configured to instead render the
+first selected token or combine the vision of all tokens. Note that combined vision can significantly 
+impact performance based on the amount of lighting in the scene and number of tokens selected.
 
 This setting has no effect on non-GM users.
 
@@ -458,9 +455,6 @@ With [Roll Bonuses](https://github.com/dmrickey/fvtt-ckl-roll-bonuses) installed
   target must match.
 - A token's light is the level **most of the token** is in (as in the readout), read from the map
   rather than from anyone's view.
-
-For light sensitivity, use **Self**, **At**, **Bright** with a -1 attack bonus and a -1 Perception
-bonus (dazzled).
 
 # Configuration
 
