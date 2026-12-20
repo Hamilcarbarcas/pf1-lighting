@@ -277,7 +277,8 @@ function withheld(zones, base) {
   // sampled per fragment from the darkness-level texture. `getCorrectedColor(UNLIT)` then returns
   // that same per-fragment value for all three zones and `FRAGMENT_END` mixes it with itself: the
   // mesh paints what the texture already said, everywhere, contributing nothing at any brightness.
-  return { ...zones, inner: 0, band: 0, tiers: undefined };
+  // The colour still follows the light's real zones (`clip.setColorTiers`).
+  return { ...zones, inner: 0, band: 0, tiers: undefined, colorTiers: zones.tiers };
 }
 
 /**
@@ -344,10 +345,17 @@ export function rebuild({ force = false } = {}) {
     const units = drawUnits(cells);
     const [primaryUnit, ...rest] = units;
     const primary = primaryUnit.cell;
-    // Holes need hard edges too: the soft-edge passes cannot take them (`clip.meshWithHoles`).
-    const split = (units.length > 1) || !!primaryUnit.holes;
+    // Holes and a darkness's cut need hard edges too: the soft-edge passes cannot take holes, and the
+    // cut has a longer fade of its own (`clip.meshCut`).
+    const bite = primary.clipped ? (primary.bite ?? null) : null;
+    const split = (units.length > 1) || !!primaryUnit.holes || !!bite;
 
-    if (clip.assign(source, primary.clipped ? primaryUnit.polygon : null, primary.clipped ? primaryUnit.holes : null)) {
+    if (clip.assign(
+      source,
+      primary.clipped ? primaryUnit.polygon : null,
+      primary.clipped ? primaryUnit.holes : null,
+      bite
+    )) {
       restage.add(source);
     }
     // The other half of the hide below: a source put out on one rebuild and lit again on the next
@@ -378,6 +386,7 @@ export function rebuild({ force = false } = {}) {
     if (clip.setLevel(source, primaryZones.inner, primaryZones.band, primaryZones.tiers)) {
       restage.add(source);
     }
+    if (clip.setColorTiers(source, primaryZones.colorTiers ?? primaryZones.tiers)) restage.add(source);
 
     for (const { cell, polygon, holes } of rest) {
       clones++;
@@ -407,6 +416,7 @@ export function rebuild({ force = false } = {}) {
         // paint relative while the piece the real source kept painted absolute: the seam this list
         // of properties exists to prevent.
         tiers: zones.tiers,
+        colorTiers: zones.colorTiers ?? zones.tiers,
         attenuation: source.data?.attenuation,
         color: source.data?.color ?? null,
         // The comment above claimed this for months and the code never did it. A split cell's
@@ -470,6 +480,7 @@ export function rebuild({ force = false } = {}) {
       level: zones.inner,
       bandLevel: zones.band,
       tiers: zones.tiers,
+      colorTiers: zones.colorTiers ?? zones.tiers,
       // Same reason as the `clip` clones above: attenuation drives both `SWITCH_COLOR` and
       // `FALLOFF`, so omitting it gives the fill a different curve from the light it stands in for.
       // Harmless while `reduced` stays unreachable under the `darkness` preset.
@@ -574,6 +585,17 @@ export function rebuild({ force = false } = {}) {
   const litSuppressors = new Set();
   const ambientTier = sceneTier;
 
+  // Every piece a darkness source draws. The violet fades at its edge but not where another piece
+  // carries it on, so each is told the rest (`clip.setFade`).
+  const violet = [];
+  for (const [suppressor, cells] of bySuppressor) {
+    for (const cell of cells) {
+      const { strength, animationOnly } = darkeningPlan(ambientTier, cell.tier ?? TIER.DARK, suppressor.source);
+      if (animationOnly || (strength > 0)) violet.push(cell.polygon);
+    }
+  }
+  const others = (polygon) => violet.filter((other) => other !== polygon);
+
   for (const [suppressor, cells] of bySuppressor) {
     const source = suppressor.source;
     litSuppressors.add(source);
@@ -594,6 +616,7 @@ export function rebuild({ force = false } = {}) {
     else fills++;
 
     if (clip.assign(source, primary.clipped ? primary.polygon : null)) restage.add(source);
+    clip.setFade(source, drawn ? others(primary.polygon) : null);
     clip.setStrength(source, plan.strength, plan.animationOnly);
     // Alpha alone does not stop a darkness source drawing (measured 2026-08-22), and lowering it
     // makes the darkness harder rather than fainter, so not drawing is the only off.
@@ -620,6 +643,7 @@ export function rebuild({ force = false } = {}) {
         // of the cut and sits still on the other — the same failure the light clones had.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        fade: others(cell.polygon),
       });
       clip.setStrength(clone, clonePlan.strength, clonePlan.animationOnly);
     }
@@ -633,6 +657,7 @@ export function rebuild({ force = false } = {}) {
   for (const entry of registrySuppressors()) {
     if (litSuppressors.has(entry.source)) continue;
     if (clip.assign(entry.source, null)) restage.add(entry.source);
+    clip.setFade(entry.source, null);
     clip.setStrength(entry.source, 0);
     clip.setHidden(entry.source, true);
   }
@@ -704,9 +729,11 @@ export function reset() {
   for (const source of [...canvas.effects.lightSources, ...canvas.effects.darknessSources]) {
     clip.assign(source, null);
     clip.setLevel(source, undefined);
+    clip.setColorTiers(source, undefined);
     clip.setStrength(source, undefined);
     clip.setHidden(source, false);
     clip.setHardEdges(source, false);
+    clip.setFade(source, null);
   }
 
   pool.begin();

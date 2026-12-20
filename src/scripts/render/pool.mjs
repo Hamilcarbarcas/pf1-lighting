@@ -11,8 +11,8 @@
  */
 
 import { MODULE_ID, SYNTHETIC_MARK } from "../constants.mjs";
-import { HARD_EDGES, HIDDEN, RENDER_HOLES } from "../constants.mjs";
-import { setLevel } from "./clip.mjs";
+import { DARK_FADE, HARD_EDGES, HIDDEN, RENDER_HOLES } from "../constants.mjs";
+import { setColorTiers, setLevel } from "./clip.mjs";
 
 /** Built lazily, to extend whatever `limits` and this module's own mixins installed. */
 const classes = { light: null, darkness: null };
@@ -127,6 +127,8 @@ export function begin() {
  * @param {number} [options.bandLevel] - Foundry lighting level for the outer band, when it differs
  *   from `level`. `dimLevelCorrection` and `brightLevelCorrection` are separate uniforms, so a
  *   light's two zones can carry two different tiers natively.
+ * @param {{inner: number, band: number, base: number}} [options.colorTiers] - The zones the light's
+ *   colour follows (`clip.setColorTiers`). Default `tiers`.
  * @param {{inner: number, band: number, base: number}} [options.tiers] - The same two zones as
  *   tiers, plus the ground tier beneath them (§6.2.9). Passed alongside `level`/`bandLevel` rather
  *   than instead: the levels are what Foundry's relative path uses, which runs with the
@@ -146,6 +148,8 @@ export function begin() {
  * @param {number} [options.seed] - Keeps a clone in phase with the piece it was split from
  * @param {PIXI.Polygon[]} [options.holes] - Rings inside `polygon` not to draw (§6.2.1). Needs hard
  *   edges; the caller passes `hardEdges: true` with them.
+ * @param {PIXI.Polygon[]|null} [options.fade] - For a darkness, the other drawn pieces: fades its edge
+ *   except against them. See `clip.setFade`.
  * @param {object} [options.look] - The `data` of the light this fill stands in for; its
  *   {@link LOOK_KEYS} are copied. Omitted gives the class defaults, right only for a fill that
  *   stands in for no light.
@@ -164,6 +168,7 @@ export function fill({
   level,
   bandLevel,
   tiers,
+  colorTiers = tiers,
   color,
   attenuation,
   softEdges = false,
@@ -172,12 +177,14 @@ export function fill({
   seed,
   look,
   holes,
+  fade = null,
   hidden = false,
 }) {
   const source = take(kind);
   source.directPolygon = polygon;
   // Every fill, like the flags below: a slot once given holes would otherwise keep them.
   source[RENDER_HOLES] = holes?.length ? holes : null;
+  source[DARK_FADE] = fade;
 
   // The third flag needing assignment on every fill, and the third time this has bitten (found
   // 2026-08-25). Nothing wrote `HIDDEN` here, so a pooled darkness clone was always drawn — at full
@@ -272,6 +279,8 @@ export function fill({
   // assignment rather than an approximation. Set before `initialize` so the first uniform update
   // already carries it.
   setLevel(source, level, bandLevel, tiers);
+  // Every fill, like the flags above.
+  setColorTiers(source, colorTiers);
 
   source.initialize(data);
   source.add();

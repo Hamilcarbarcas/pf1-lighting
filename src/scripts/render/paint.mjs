@@ -854,8 +854,14 @@ export function repaint({ force = false } = {}) {
   const lights = lightRamps.rampsFrom(currentField.cells, tierOf(currentField.stats?.ambientB ?? 0));
   const tLights = performance.now();
   const moving = observerMoving();
-  const clamps = softClamps() ? clampsCached(shadows, !moving) : [];
-  if (moving) settleAfterMotion();
+  // No collar under the field blur (2026-12-19). The collar ramps entirely inside the umbra, so with
+  // the blur softening the same edge again the umbra read half a transition narrower than its true
+  // tangents once the token settled, the darkness bulging past it, and snapped wider each time the
+  // token moved and the collar was dropped. The blur alone is the soft edge the moving token showed.
+  const collar = !moving && !fieldBlur.isEnabled();
+  const clamps = softClamps() ? clampsCached(shadows, collar) : [];
+  // Only the collar is restored on settling, so with none to restore there is nothing to wait for.
+  if (moving && !fieldBlur.isEnabled()) settleAfterMotion();
   const tClamps = performance.now();
   // §6.4.3 — the ground's own boundaries, as ramps rather than as a blur.
   //
@@ -896,8 +902,9 @@ export function repaint({ force = false } = {}) {
     // the note at `cut`. Only meaningful with `softClamps` turned off.
     split,
     softClamps: softClamps(),
-    // §9.12: false while an observer is mid-move, when only the clamps' hard cores are drawn.
-    collar: !moving,
+    // §9.12: false while an observer is mid-move, when only the clamps' hard cores are drawn, and
+    // always under the field blur, which softens the clamp's edge itself.
+    collar,
     // §9.10. `"general"` on a scene with no magical darkness would mean the closed form is being
     // skipped, which is the difference between 2 Clipper ops per repaint and 17.
     shadowPath: lastShadowPath,

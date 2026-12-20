@@ -74,6 +74,18 @@ export const CLIP_HOLES = "pf1LightingClipHoles";
 export const RENDER_HOLES = "pf1LightingRenderHoles";
 
 /**
+ * What darkness took from a light, `{rings, outline}` from `field.compute`: the ground its coloration
+ * fades into past the cut. See `render/cut-feather.mjs`.
+ */
+export const CLIP_BITE = "pf1LightingClipBite";
+
+/**
+ * On a drawn darkness source, the polygons of the other drawn darkness pieces: its violet fades at
+ * its edge except where one of them carries on. Absent, its mesh is core's.
+ */
+export const DARK_FADE = "pf1LightingDarkFade";
+
+/**
  * A per-source Foundry lighting level, overriding the class default.
  *
  * Needed because `_dimLightingLevel` / `_brightLightingLevel` are read off the

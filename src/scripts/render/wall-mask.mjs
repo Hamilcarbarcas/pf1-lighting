@@ -121,6 +121,23 @@ function* blocking() {
 }
 
 /**
+ * The light-blocking edges that could touch a rectangle, for a mesh that has to stay sharp along them
+ * as the blur does (`render/cut-feather.mjs`).
+ *
+ * @param {PIXI.Rectangle} rect
+ * @returns {{a: {x: number, y: number}, b: {x: number, y: number}}[]}
+ */
+export function wallsNear(rect) {
+  const out = [];
+  for (const { a, b } of blocking()) {
+    if ((Math.max(a.x, b.x) < rect.x - 1) || (Math.min(a.x, b.x) > rect.x + rect.width + 1)) continue;
+    if ((Math.max(a.y, b.y) < rect.y - 1) || (Math.min(a.y, b.y) > rect.y + rect.height + 1)) continue;
+    out.push({ a, b });
+  }
+  return out;
+}
+
+/**
  * Does this edge have a finite height range, so some sources pass over or under it?
  *
  * @remarks

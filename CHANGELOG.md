@@ -47,6 +47,25 @@
   `api.SAMPLE`, now the default; `"center"`, `"min"`, and `"max"` still work when asked for.
 
 ### Fixed
+- **A colored light no longer draws a hard rim along a darkness.** The light's color now fades out at
+  the darkness's edge the way its brightness does, whether the darkness is inside the light or only
+  overlaps it.
+- **A light's color follows its brightness.** With color intensity up, a light's color could show where
+  its light had already faded: a glow round a darkness, and full color in a narrow lit gap the light
+  barely reached. Color now fades with the light under it.
+- **A colored light's color fades along its wall shadows.** Where a wall cut off a colored light, its
+  color ended in a hard line along the edge of the shadow, though its brightness there was already
+  soft. The color now fades out over the same distance, including round the end of the wall that
+  casts the shadow. The wall itself stays sharp.
+- **No more seams at wall ends and corners.** The softening of light levels stopped at walls by
+  running across and then down, so around the end of a wall or a corner it left straight lines and
+  wedges where one direction was cut off and the other was not. Near walls it now spreads out in
+  every direction from each point and stops at the first wall, so it wraps round a wall's end as far
+  as that point can see. Away from walls nothing changes.
+- **Deeper darkness fades at its edge.** Its violet used to end in a hard line wherever it met lit or
+  open ground. It now fades out just inside its edge, staying sharp only along walls and the map edge.
+- **The shadow behind a darkness keeps its width when a token stops.** It no longer narrows inside the
+  darkness's outline once the token settles; it stays tangent to the darkness, as it was while moving.
 - **Wall umbras are grey to darkvision.** Unlit ground behind a low wall (pf1-cover-and-sight's umbras)
   showed in full color to a creature with darkvision, beside grey ground. It is now grey like the rest;
   lit ground there keeps its color.

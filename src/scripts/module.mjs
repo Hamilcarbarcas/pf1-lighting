@@ -151,6 +151,7 @@ Hooks.once("init", () => {
   // A light's zones painted at a fixed brightness per tier rather than relative to the ground
   // beneath them (§6.2.9). Registered here, where `_updateCommonUniforms` reads it.
   clip.registerSettings();
+  clip.patchColoration();
   // The step past that: a light's brightness drawn as a region in the same map the ground uses,
   // instead of as Foundry's radial falloff (§7.0 step 6).
   lightRamps.registerSettings();
@@ -358,6 +359,8 @@ Hooks.once("init", () => {
  * underneath it afterwards. See `vision/detection.mjs`.
  */
 Hooks.once("setup", () => {
+  // Again, for light animations other modules registered during their own `init`.
+  clip.patchColoration();
   detection.mixinDetectionModes();
 
   // Also `setup`, for the same class of reason: PF1 installs `LLVMixin` on the placeable classes
@@ -674,6 +677,7 @@ Hooks.once("ready", () => {
       // Since §6.4.7 it also reports the wall mask: `sharpWalls: true` with `wall.segments: 0` on
       // a walled scene means every edge reported `light === NONE` and there is nothing to protect.
       blur: fieldBlur.status,
+      cornerBlur: fieldBlur.setCornerPass,
       // §6.4.7 on its own — the walls the blur stops at, and how wide the barrier lines are drawn.
       walls: wallMask.status,
       // §6.4.9 — how many lights' coloration meshes carry which blend. Everything under

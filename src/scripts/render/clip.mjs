@@ -19,12 +19,14 @@
 
 import {
   CLIP,
+  CLIP_BITE,
   CLIP_HOLES,
   HARD_EDGES,
   HIDDEN,
   LEVEL,
   BAND_LEVEL,
   DARK_ANIMATION,
+  DARK_FADE,
   MODULE_ID,
   RENDER_HOLES,
   RENDER_SHAPE,
@@ -34,6 +36,9 @@ import {
 } from "../constants.mjs";
 import { TIER, darknessTable } from "../model/tiers.mjs";
 import { darknessPadding, edgeOffset } from "./soften.mjs";
+import { width as transitionWidth } from "./transition.mjs";
+import { cutBands, fadedRegion, shadowBands } from "./cut-feather.mjs";
+import { wallsNear } from "./wall-mask.mjs";
 import {
   currentSaturation,
   isEnabled as isDesaturationEnabled,
@@ -138,21 +143,27 @@ function drawShapeOwner() {
 
 /**
  * Mesh a light's ring with holes in it, as `PointEffectSourceMixin#_updateGeometry` meshes a ring
- * with none (`point-effect-source.mjs:173-189`) at zero edge offset.
+ * with none (`point-effect-source.mjs:173-189`) at zero edge offset, and fade its colour into the
+ * ground a darkness took from it.
  *
  * @remarks
  * `PolygonMesher` takes one ring, but at zero offset all it does is `earcut` that ring and write
  * depth 1 everywhere (`polygon-mesher.mjs:143-146`, `:288-295`). `earcut` takes hole indices, so the
  * holed mesh is the same mesh with the holes left out: same normalized vertices, same depth, same
- * buffer layout. Hard edges only, and the renderer forces them on any source given holes, since
- * the soft-edge offsetting passes are what cannot take holes.
+ * buffer layout. Its own edges are hard, the soft-edge offsetting passes being what cannot take holes.
  *
+ * The fade is extra triangles outside the body, along the darkness's edge only: see
+ * `render/cut-feather.mjs`. A hole on its own gets none, since another piece of the light may draw
+ * inside it.
+ *
+ * @param {object} source
+ * @param {PIXI.Polygon} ring
+ * @param {PIXI.Polygon[]} holes
+ * @param {object|null} bite - See {@link CLIP_BITE}
  * @returns {boolean} False where it cannot mesh this, for the caller to fall back to core
  */
-function meshWithHoles(source, ring, holes) {
-  const { x, y } = source.shape.origin;
-  const radius = source.shape.config?.radius ?? 0;
-  if (!(radius > 0) || ((ring?.points?.length ?? 0) < 6)) return false;
+function meshCut(source, ring, holes, bite) {
+  if ((ring?.points?.length ?? 0) < 6) return false;
 
   const flat = Array.from(ring.points);
   const holeIndices = [];
@@ -161,17 +172,158 @@ function meshWithHoles(source, ring, holes) {
     holeIndices.push(flat.length / 2);
     for (const value of hole.points) flat.push(value);
   }
-  const count = flat.length / 2;
-  // `PolygonMesher` writes a 16-bit index buffer; keep to it.
-  if (count > 65535) return false;
+  const body = PIXI.utils.earcut(flat, holeIndices, 2);
+  const solid = flat.length / 2;
 
-  const indices = new Uint16Array(PIXI.utils.earcut(flat, holeIndices, 2));
+  // Half the transition width, the strength the field blur runs at (`texture-blur.sync`), so colour
+  // and light fade over the same distance.
+  const bands = cutBands(bite, transitionWidth() / 2, bite ? sharpEdges(source.shape.getBounds()).blockers : []);
+  for (const value of bands.points) flat.push(value);
+
+  const depth = new Array(solid).fill(1).concat(bands.depth);
+  const indices = body.concat(bands.indices.map((i) => solid + i));
+  // The light's whole shape bounds it where there are bands, which reach past the ring.
+  return writeMesh(source, source.shape, { points: flat, depth, indices }, bands.indices.length ? source.shape : ring);
+}
+
+/**
+ * Mesh a drawn darkness source solid with its edge faded, for {@link DARK_FADE}. Deeper darkness's
+ * violet, or an ordinary darkness drawn for its animation. See `cut-feather.fadedRegion`.
+ *
+ * @param {object} source
+ * @param {PointSourcePolygon} shape - What core would mesh
+ * @returns {boolean} False where nothing fades, for the caller to fall back to core
+ */
+function meshFaded(source, shape) {
+  if ((shape?.points?.length ?? 0) < 6) return false;
+  // The map's edge is as sharp as a wall: nothing beyond it to blend into. Only real walls stop the
+  // ground's blur, so only they shade the fade behind their ends.
+  const { blockers, walls } = sharpEdges(shape.getBounds());
+  const neighbors = source[DARK_FADE];
+  // A quarter of the transition width: how far inside the edge the blurred ground is already fully
+  // dark. A longer fade let that black ground show through the violet as a band along the edge.
+  const feather = transitionWidth() / 4;
+  // Every recompute hands a `dark` cell a new polygon, so a torch carried across the map restages each
+  // drawn darkness at each step with nothing about it changed. Rebuilt only when its inputs move.
+  const key = [
+    shape.origin.x, shape.origin.y, shape.config?.radius, feather,
+    shape.points.join(","),
+    neighbors.map((other) => other.points.join(",")).join("|"),
+    walls.map(({ a, b }) => `${a.x},${a.y},${b.x},${b.y}`).join("|"),
+  ].join(";");
+  const memo = fadeMemo.get(source);
+  const mesh = memo?.key === key ? memo.mesh : fadedRegion(shape, { walls, neighbors, blockers }, feather);
+  fadeMemo.set(source, { key, mesh });
+  return !!mesh && writeMesh(source, shape, mesh, shape);
+}
+
+/** {@link meshFaded}'s last mesh per source, on everything it was built from. */
+const fadeMemo = new WeakMap();
+
+/**
+ * Mesh a light solid, with its colour carried on past the edges its brightness fades across: into its
+ * wall shadows (`cut-feather.shadowBands`) and into what a darkness took from it (`cutBands`). How
+ * much of that colour shows is the ground's brightness, not the mesh (`patchColoration`); the mesh
+ * only has to reach as far as that fade.
+ *
+ * @param {object} source
+ * @param {PIXI.Polygon} ring - What is drawn: the clip, or the whole shape
+ * @param {PIXI.Polygon[]} holes
+ * @param {object|null} bite - See {@link CLIP_BITE}
+ * @returns {boolean} False where nothing carries on, for the caller to mesh as before
+ */
+function meshLight(source, ring, holes, bite) {
+  const shape = source.shape;
+  if (((ring?.points?.length ?? 0) < 6) || !(shape?.config?.radius > 0)) return false;
+  // Half the transition width: the strength the field blur runs at (`texture-blur.sync`), about as
+  // far as it carries brightness past an edge.
+  const reach = transitionWidth() / 2;
+  const area = shape.getBounds().clone().pad(reach);
+  const { blockers, walls } = sharpEdges(area);
+  const key = [
+    shape.origin.x, shape.origin.y, shape.config.radius, reach,
+    ring.points.join(","),
+    holes.map((hole) => hole.points.join(",")).join("|"),
+    walls.map(({ a, b }) => `${a.x},${a.y},${b.x},${b.y}`).join("|"),
+  ].join(";");
+  const memo = lightMemo.get(source);
+  const shadows = memo?.key === key ? memo.shadows : shadowBands(ring, holes, { origin: shape.origin, walls, blockers }, reach);
+  lightMemo.set(source, { key, shadows });
+  const bands = cutBands(bite, reach, blockers);
+  if (!shadows.indices.length && !bands.indices.length) return false;
+
+  // The body as core meshes it at zero offset, holes left out.
+  const points = Array.from(ring.points);
+  const holeIndices = [];
+  for (const hole of holes) {
+    if ((hole?.points?.length ?? 0) < 6) continue;
+    holeIndices.push(points.length / 2);
+    for (const value of hole.points) points.push(value);
+  }
+  const indices = PIXI.utils.earcut(points, holeIndices, 2);
+  const depth = new Array(points.length / 2).fill(1);
+  for (const part of [shadows, bands]) {
+    const first = depth.length;
+    for (const value of part.points) points.push(value);
+    for (const value of part.depth) depth.push(value);
+    for (const index of part.indices) indices.push(first + index);
+  }
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < points.length; k += 2) {
+    minX = Math.min(minX, points[k]);
+    maxX = Math.max(maxX, points[k]);
+    minY = Math.min(minY, points[k + 1]);
+    maxY = Math.max(maxY, points[k + 1]);
+  }
+  const extent = { bounds: new PIXI.Rectangle(minX, minY, maxX - minX, maxY - minY) };
+  return writeMesh(source, shape, { points, depth, indices }, extent);
+}
+
+/** {@link meshLight}'s last shadow bands per source, on everything they were built from. */
+const lightMemo = new WeakMap();
+
+/**
+ * The edges near a rectangle a fade keeps sharp: the light-blocking walls, which are also what the
+ * ground's blur stops at (`blockers`), and the map's edge.
+ *
+ * @param {PIXI.Rectangle} bounds
+ */
+function sharpEdges(bounds) {
+  const blockers = wallsNear(bounds);
+  const walls = [...blockers];
+  for (const rect of [canvas.dimensions?.rect, canvas.dimensions?.sceneRect]) {
+    if (!rect) continue;
+    const corners = [[rect.x, rect.y], [rect.right, rect.y], [rect.right, rect.bottom], [rect.x, rect.bottom]]
+      .map(([x, y]) => ({ x, y }));
+    corners.forEach((a, i) => walls.push({ a, b: corners[(i + 1) % 4] }));
+  }
+  return { blockers, walls };
+}
+
+/**
+ * Write a mesh into a source's geometry as `PolygonMesher` would: normalized to the shape's origin and
+ * radius, with a depth per vertex.
+ *
+ * @param {object} source
+ * @param {PointSourcePolygon} shape - The shape whose radius core scales the mesh by
+ * @param {{points: number[], depth: number[], indices: number[]}} mesh - In scene coordinates
+ * @param {PIXI.Polygon} extent - What bounds it, for culling
+ * @returns {boolean} False where it does not fit the buffers
+ */
+function writeMesh(source, shape, mesh, extent) {
+  const { x, y } = shape.origin;
+  const radius = shape.config?.radius ?? 0;
+  const flat = mesh.points;
+  // `PolygonMesher` writes a 16-bit index buffer; keep to it.
+  if (!(radius > 0) || (flat.length / 2 > 65535)) return false;
+
+  const indices = new Uint16Array(mesh.indices);
+  const depth = new Float32Array(mesh.depth);
   const vertices = new Float32Array(flat.length);
   for (let i = 0; i < flat.length; i += 2) {
     vertices[i] = (flat[i] - x) / radius;
     vertices[i + 1] = (flat[i + 1] - y) / radius;
   }
-  const depth = new Float32Array(count).fill(1);
 
   let geometry = source._geometry;
   if (geometry) {
@@ -186,7 +338,7 @@ function meshWithHoles(source, ring, holes) {
       .addIndex(indices);
   }
 
-  const b = ring.bounds instanceof PIXI.Rectangle ? ring.bounds : ring.getBounds();
+  const b = extent.bounds instanceof PIXI.Rectangle ? extent.bounds : extent.getBounds();
   const bounds = new PIXI.Rectangle((b.x - x) / radius, (b.y - y) / radius, b.width / radius, b.height / radius);
   if (geometry.bounds) geometry.bounds.copyFrom(bounds);
   else geometry.bounds = bounds;
@@ -404,6 +556,127 @@ export function zones() {
   return report;
 }
 
+/* -------------------------------------------- */
+/*  Colour follows the light                     */
+/* -------------------------------------------- */
+
+/** The coloration uniform: the darkness level a light leaves at its dimmest, or -1 for none. */
+const COLOR_REF = "pf1ColorRef";
+
+/**
+ * A light's zones for its colour to follow. Not `TIERS`: with lights painted into the texture
+ * (`light-ramps`) the renderer clears `TIERS` so the illumination layer draws nothing
+ * (`renderer.withheld`), and the colour still needs to know how lit the light leaves the ground.
+ */
+const COLOR_TIERS = Symbol("pf1-lighting.colorTiers");
+
+/**
+ * Give a source the zones its colour follows. See {@link patchColoration}.
+ *
+ * @param {object} source
+ * @param {{inner: number, band: number, base: number}|undefined} tiers
+ * @returns {boolean} Whether anything changed
+ */
+export function setColorTiers(source, tiers) {
+  const previous = source[COLOR_TIERS];
+  const same =
+    previous === tiers ||
+    (!!previous && !!tiers && previous.band === tiers.band && previous.base === tiers.base);
+  if (same) return false;
+  source[COLOR_TIERS] = tiers;
+  return true;
+}
+
+/**
+ * Scale every light's colour by how lit the ground under it is.
+ *
+ * @remarks
+ * 2026-12-20. A light's colour is its own mesh, clipped to the light's shape, while its brightness is
+ * the darkness-level texture, blurred across every edge but a wall. Each edge the two disagreed on
+ * showed when colour intensity was up: a hard line along a shadow, a rim round a darkness, a lit gap
+ * a few pixels wide coloured at full strength though the blur had left it all but dark. Fading the
+ * mesh at each kind of edge (`render/cut-feather.mjs`) got the edges, not the gaps.
+ *
+ * The coloration shader already samples that texture per pixel (`computedDarknessLevel`,
+ * `base-lighting.mjs` `COMPUTE_ILLUMINATION`; core sets `computeIllumination` for every light). Its
+ * output is scaled by how much of the light's own brightness the ground there kept: 1 wherever the
+ * ground is at least as lit as the light's dimmest zone leaves it, falling to 0 as the ground falls
+ * to black. Colour then goes where the light goes, by construction, and as softly.
+ *
+ * Foundry v13 bakes each coloration shader's program into a static `fragmentShader` string when the
+ * class is defined, so the base class's `FRAGMENT_END` cannot be swapped as it is on v14. Each
+ * coloration class's own string is rewritten instead: the base and every light animation's, at
+ * `init` and again at `setup` for animations other modules register, before any program is
+ * compiled. A source with no reference (-1) draws exactly as core does.
+ */
+export function patchColoration() {
+  const base = foundry.canvas.rendering.shaders.AdaptiveColorationShader;
+  if (!base) return;
+  const classes = new Set([base]);
+  for (const animation of Object.values(CONFIG.Canvas?.lightAnimations ?? {})) {
+    for (let cls = animation?.colorationShader; cls && (cls === base || cls.prototype instanceof base); cls = Object.getPrototypeOf(cls)) {
+      classes.add(cls);
+      if (cls === base) break;
+    }
+  }
+  for (const cls of classes) {
+    if (Object.hasOwn(cls, COLOR_PATCHED)) continue;
+    cls[COLOR_PATCHED] = true;
+    const program = Object.getOwnPropertyDescriptor(cls, "fragmentShader");
+    if (program?.get) {
+      Object.defineProperty(cls, "fragmentShader", {
+        configurable: true,
+        get() {
+          return colorFollows(program.get.call(this));
+        },
+      });
+    } else if (typeof program?.value === "string") {
+      cls.fragmentShader = colorFollows(program.value);
+    }
+    if (Object.hasOwn(cls, "defaultUniforms") && cls.defaultUniforms && !(COLOR_REF in cls.defaultUniforms)) {
+      cls.defaultUniforms[COLOR_REF] = -1;
+    }
+  }
+}
+
+/** Core's coloration ending, and what replaces it. */
+const COLOR_END = "gl_FragColor = vec4(finalColor * depth, 1.0);";
+const COLOR_FOLLOWS = `float pf1Lit = 1.0;
+  if ( ${COLOR_REF} >= 0.0 ) {
+    pf1Lit = clamp((1.0 - computedDarknessLevel) / max(1.0 - ${COLOR_REF}, 0.0001), 0.0, 1.0);
+  }
+  gl_FragColor = vec4(finalColor * depth * pf1Lit, 1.0);`;
+
+/** A coloration program with its output scaled, or unchanged where it does not end as core's does. */
+function colorFollows(source) {
+  if (typeof source !== "string" || !source.includes(COLOR_END) || source.includes(COLOR_REF)) return source;
+  return source
+    .replace("void main()", `uniform float ${COLOR_REF};\n  void main()`)
+    .replaceAll(COLOR_END, COLOR_FOLLOWS);
+}
+
+const COLOR_PATCHED = Symbol("pf1-lighting.colorFollowsLight");
+
+/**
+ * The darkness level a light leaves at its dimmest, for {@link patchColoration}: its band, or the
+ * ground if the band is no brighter. -1 where the texture is not the module's, so there is nothing
+ * to follow.
+ *
+ * @param {{inner: number, band: number, base: number}|undefined} tiers
+ */
+function colorRef(tiers) {
+  if (!tiers) return -1;
+  let takeover = false;
+  try {
+    takeover = game.settings.get(MODULE_ID, "ambientTakeover") === true;
+  } catch {
+    takeover = false;
+  }
+  if (!takeover) return -1;
+  const level = darknessTable()[Math.max(tiers.band, tiers.base)];
+  return Number.isFinite(level) ? level : -1;
+}
+
 /**
  * Scale how hard a darkness source darkens, 0..1 of its authored strength.
  *
@@ -429,9 +702,11 @@ export function setStrength(source, strength, animationOnly = false) {
  *
  * @param {object} source
  * @param {PIXI.Polygon|null} polygon
+ * @param {PIXI.Polygon[]|null} [holes]
+ * @param {object|null} [bite] - What darkness took from it: {@link CLIP_BITE}
  * @returns {boolean} Whether the assignment changed anything
  */
-export function assign(source, polygon, holes = null) {
+export function assign(source, polygon, holes = null, bite = null) {
   // Identity only, and deliberately not compared against `source.shape`. An earlier version
   // filtered out a self-clip by testing `polygon !== source.shape`, which reads as a tidy
   // optimisation and is a feedback loop: re-initialising a source reallocates `shape`, so the test's
@@ -443,10 +718,29 @@ export function assign(source, polygon, holes = null) {
   //
   // Holes by identity too: the field hands back the same array for an unchanged cell (§9.13's memo).
   const nextHoles = polygon && holes?.length ? holes : null;
-  if ((source[CLIP] === polygon) && ((source[CLIP_HOLES] ?? null) === nextHoles)) return false;
+  const nextBite = polygon ? bite : null;
+  if (
+    (source[CLIP] === polygon) &&
+    ((source[CLIP_HOLES] ?? null) === nextHoles) &&
+    ((source[CLIP_BITE] ?? null) === nextBite)
+  ) return false;
   source[CLIP] = polygon ?? null;
+  source[CLIP_BITE] = nextBite;
   source[CLIP_HOLES] = nextHoles;
   return true;
+}
+
+/**
+ * Fade a drawn darkness source's edge, or leave its mesh to core with `null`. See {@link DARK_FADE}.
+ *
+ * Reports no change: every recompute hands a `dark` cell a new polygon, so {@link assign} already
+ * restages the source whenever its neighbors could have moved.
+ *
+ * @param {object} source
+ * @param {PIXI.Polygon[]|null} neighbors
+ */
+export function setFade(source, neighbors) {
+  source[DARK_FADE] = neighbors;
 }
 
 /**
@@ -557,6 +851,8 @@ export function applyMixin() {
        */
       _updateCommonUniforms(shader) {
         super._updateCommonUniforms(shader);
+        // Read only by the coloration program; the other two ignore a uniform they do not declare.
+        shader.uniforms[COLOR_REF] = colorRef(this[COLOR_TIERS]);
 
         const level = this[LEVEL];
         if (level === undefined) return;
@@ -753,9 +1049,14 @@ export function applyMixin() {
        */
       _updateGeometry() {
         const render = this[RENDER_SHAPE];
-        // A cell with holes, drawn whole rather than cut into pieces (§6.2.1). Real or synthetic.
-        const holes = this[RENDER_HOLES];
-        if (holes?.length && meshWithHoles(this, render ?? this.shape, holes)) return;
+        // A cell with holes, drawn whole rather than cut into pieces (§6.2.1), real or synthetic; or
+        // one a darkness cut, whose colour fades past the cut. The real source draws that fade for
+        // all its pieces, so a clone never has a bite.
+        const holes = this[RENDER_HOLES] ?? [];
+        const bite = render ? (this[CLIP_BITE] ?? null) : null;
+        if (!this.constructor.pf1LightingDarkness && meshLight(this, render ?? this.shape, holes, bite)) return;
+        if ((holes.length || bite) && meshCut(this, render ?? this.shape, holes, bite)) return;
+        if (this[DARK_FADE] && meshFaded(this, render ?? this._visualShape ?? this.shape)) return;
         if (!render) return super._updateGeometry();
 
         const shape = this.shape;
