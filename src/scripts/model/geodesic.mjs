@@ -79,7 +79,7 @@
  * `areas` is deliberately not here yet — see the note on {@link ladder}.
  */
 
-import { MODULE_ID, passesLight } from "../constants.mjs";
+import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
 import { TIER } from "./tiers.mjs";
 
 export const SETTING_CELL = "spillCellSize";
@@ -344,13 +344,17 @@ export const emptyLinks = (grid) => ({
  * {@link passesLight}, the module's one answer, shared with `spill.isAperture` and
  * `render/wall-mask.mjs` — an aperture can never both seed a fill and block it, by construction
  * rather than by two comparisons agreeing.
+ *
+ * `surfaceCap`: a raised surface's sides no higher than this are stepped over (§3.4.4).
  */
-export function blockingLinks(grid, { skip = null, links = emptyLinks(grid) } = {}) {
+export function blockingLinks(grid, { skip = null, links = emptyLinks(grid), surfaceCap = Infinity } = {}) {
   let edges = 0;
   let cut = 0;
 
   for (const edge of canvas?.edges?.values() ?? []) {
     if (passesLight(edge)) continue;
+    // §3.4.4: a Solid tile low enough for the spill to reach is a surface, not a room boundary.
+    if (spillStepsOver(edge, surfaceCap)) continue;
     if (!edge.a || !edge.b) continue;
     if (skip?.(edge)) continue;
     edges++;
@@ -887,24 +891,84 @@ export function tierAtDistance(steps, feet) {
  * could land in the strip a flanking wall had eaten and be discarded, so an opening under three cells
  * wide produced `seeds: 0` and no spill. Walls are links now ({@link cutLinks}), no ground is eaten,
  * and a seed can only fail by being off the grid.
+ *
+ * The push decides the side across the opening; nothing decided it **along** the opening until
+ * 2026-10-08. An end sample sits on the opening's endpoint, and where that endpoint is on a cell
+ * boundary (a grid-snapped wall corner), rounding put its cell past the corner: outside the room, past
+ * the wall the window ends at. That seed marched freely outside and drew a spill band round the
+ * building's corner (DESIGN.md §3.4, "Seeds past the opening's end"). A cell now seeds only if its
+ * center projects onto the opening and lies on its inward side; an opening too narrow to contain a
+ * center keeps its midpoint's cell, as before.
+ *
+ * Nothing decided that a seed was inside the **room** until 2026-12-06 either. The one-cell push
+ * assumed the opening sits on the region's outline, but `apertureInfo` probes half a square each
+ * side, so a door standing up to that far outside the region still qualifies. Its seeds then landed
+ * between the door and the outline, on the wrong side of the boundary {@link cutRegionBoundary} cut,
+ * and the march ran out into the open: tent doors drawn a foot or two outside one region covering
+ * every tent poured spill bands across the whole camp, curling round the other tents' outlines,
+ * and cut each light there into pieces (DESIGN.md §3.4, "Seeds outside the room"). A seed now counts
+ * only if its cell center is inside `region`, and the push goes deeper a cell at a time until one
+ * is, as far as the group's `depth`: the distance at which `apertureInfo` found the room, so the
+ * last try is answered by its own probe point.
+ *
+ * @param {object} grid
+ * @param {{a: Point, b: Point, normal: Point, depth?: number}} opening
+ * @param {PIXI.Polygon[]|null} [region] The room; seeds outside it are dropped
  */
-export function seedAperture(grid, { a, b, normal }) {
-  const seeds = [];
-  const seen = new Set();
+export function seedAperture(grid, { a, b, normal, depth = 0 }, region = null) {
   const length = Math.hypot(b.x - a.x, b.y - a.y);
   const count = Math.max(2, Math.ceil(length / (grid.cell * 0.5)) + 1);
-  const push = grid.cell;
+  const ux = length > 0 ? (b.x - a.x) / length : 0;
+  const uy = length > 0 ? (b.y - a.y) / length : 0;
 
-  for (let k = 0; k < count; k++) {
-    const t = k / (count - 1);
-    const x = a.x + (b.x - a.x) * t + normal.x * push;
-    const y = a.y + (b.y - a.y) * t + normal.y * push;
-    const index = indexAt(grid, x, y);
-    if (index < 0 || seen.has(index)) continue;
-    seen.add(index);
-    seeds.push({ index, value: 0 });
+  // Is this cell's center over the opening (projected within its ends) and on its inward side?
+  const onOpening = (index) => {
+    const cx = grid.x0 + (((index % grid.cols) + 0.5) * grid.cell);
+    const cy = grid.y0 + ((Math.floor(index / grid.cols) + 0.5) * grid.cell);
+    const along = ((cx - a.x) * ux) + ((cy - a.y) * uy);
+    const across = ((cx - a.x) * normal.x) + ((cy - a.y) * normal.y);
+    return (along >= 0) && (along <= length) && (across > 0);
+  };
+
+  // Is this cell's center inside the room? Even-odd over the region's rings, as `containsPoint`.
+  const inRoom = (index) => {
+    if (!region?.length) return true;
+    const { x, y } = centerOf(grid, index);
+    let crossings = 0;
+    for (const polygon of region) if (polygon.contains(x, y)) crossings++;
+    return crossings % 2 === 1;
+  };
+
+  // One push depth: the cells across the opening at that distance in, those on the opening and in the
+  // room kept, the midpoint's cell as the fallback for an opening too narrow to hold a cell center.
+  const across = (push) => {
+    const seeds = [];
+    const seen = new Set();
+    let fallback = -1;
+    for (let k = 0; k < count; k++) {
+      const t = k / (count - 1);
+      const x = a.x + (b.x - a.x) * t + normal.x * push;
+      const y = a.y + (b.y - a.y) * t + normal.y * push;
+      const index = indexAt(grid, x, y);
+      if (index < 0 || seen.has(index)) continue;
+      seen.add(index);
+      if (!inRoom(index)) continue;
+      if ((fallback < 0) && (k === Math.floor((count - 1) / 2))) fallback = index;
+      if (!onOpening(index)) continue;
+      seeds.push({ index, value: 0 });
+    }
+    if (!seeds.length && (fallback >= 0)) seeds.push({ index: fallback, value: 0 });
+    return seeds;
+  };
+
+  // A cell in first; deeper, a cell at a time, only while no seed has landed in the room. Capped at
+  // `depth`, the distance `apertureInfo` probed and found inside the room, so the last try is always
+  // answered by the probe's own point.
+  const last = Math.max(grid.cell, depth);
+  for (let push = grid.cell; ; push = Math.min(push + grid.cell, last)) {
+    const seeds = across(push);
+    if (seeds.length || (push >= last)) return seeds;
   }
-  return seeds;
 }
 
 /**
@@ -991,8 +1055,9 @@ export function coneSpeed(grid, { a, b, normal, halfAngle, graze }) {
  * @param {PIXI.Polygon[]} [options.region] - The enclosing interior; the fill will not leave it
  * @param {number} [options.halfAngle] - Radians; omit for no cone
  * @param {number} [options.graze] - Speed at 90° off the normal; 1 disables the cone
+ * @param {number} [options.surfaceCap] - Highest raised surface the spill reaches (§3.4.4)
  */
-export function fill({ a, b, normal, steps, region = null, halfAngle = null, graze = 1 }) {
+export function fill({ a, b, normal, steps, region = null, halfAngle = null, graze = 1, surfaceCap = Infinity }) {
   const t0 = performance.now();
   const feetToPixels = canvas?.dimensions?.distancePixels ?? 1;
   const reach = reachOf(steps) * feetToPixels;
@@ -1007,13 +1072,13 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
   };
   const grid = makeGrid(rect, cell);
 
-  const { links, edges, cut } = blockingLinks(grid);
+  const { links, edges, cut } = blockingLinks(grid, { surfaceCap });
   // After the walls, not before. Both cut into the same link set and the operation is idempotent, so
   // order does not change the result — but a region outline running along a wall then costs nothing,
   // since those links are already cut.
   const boundary = region ? cutRegionBoundary(grid, links, region) : 0;
 
-  const seeds = seedAperture(grid, { a, b, normal });
+  const seeds = seedAperture(grid, { a, b, normal }, region);
   if (!seeds.length) {
     return {
       grid,
@@ -1067,11 +1132,12 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
  * approximate.
  *
  * @param {object} options
- * @param {{a: object, b: object, normal: object, offset: number}[]} options.seedGroups
+ * @param {{a: object, b: object, normal: object, offset: number, depth?: number}[]} options.seedGroups
  * @param {{tier: number, from: number, until: number}[]} options.steps
  * @param {PIXI.Polygon[]} [options.region]
+ * @param {number} [options.surfaceCap] - Highest raised surface the spill reaches (§3.4.4)
  */
-export function fillRoom({ seedGroups, steps, region = null }) {
+export function fillRoom({ seedGroups, steps, region = null, surfaceCap = Infinity }) {
   const t0 = performance.now();
   if (!seedGroups?.length) return null;
 
@@ -1100,12 +1166,12 @@ export function fillRoom({ seedGroups, steps, region = null }) {
     cell
   );
 
-  const { links, edges, cut } = blockingLinks(grid);
+  const { links, edges, cut } = blockingLinks(grid, { surfaceCap });
   const boundary = region ? cutRegionBoundary(grid, links, region) : 0;
 
   const seeds = [];
   for (const group of seedGroups) {
-    for (const seed of seedAperture(grid, group)) {
+    for (const seed of seedAperture(grid, group, region)) {
       seeds.push({ index: seed.index, value: seed.value + (group.offset || 0) });
     }
   }

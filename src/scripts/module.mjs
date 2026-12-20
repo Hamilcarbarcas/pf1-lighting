@@ -26,20 +26,31 @@ import * as llv from "./vision/llv.mjs";
 import * as senses from "./vision/senses.mjs";
 import * as sightless from "./vision/sightless.mjs";
 import * as observer from "./vision/observer.mjs";
+import * as motion from "./vision/motion.mjs";
 import * as umbra from "./vision/umbra.mjs";
 import * as umbraEdges from "./vision/umbra-edges.mjs";
+import * as publish from "./vision/publish.mjs";
 import * as umbraMask from "./vision/umbra-mask.mjs";
+import * as withheld from "./withheld.mjs";
+import * as revealed from "./revealed.mjs";
+import * as unexplored from "./unexplored.mjs";
 import * as readout from "./ui/readout.mjs";
 import * as cellOverlay from "./ui/cell-overlay.mjs";
 import * as lightConfig from "./ui/light-config.mjs";
 import * as sceneConfig from "./ui/scene-config.mjs";
 import * as publicApi from "./api.mjs";
+// Self-registering on roll-bonuses' ready hook; inert without that module (§13).
+import "./roll-bonuses-target.mjs";
 import * as presets from "./model/presets.mjs";
 import * as presetEditor from "./ui/preset-editor.mjs";
 import * as companion from "./model/companion.mjs";
 import * as lightingSocket from "./socket.mjs";
 import * as tokenHud from "./ui/token-hud.mjs";
+import * as tileHud from "./ui/tile-hud.mjs";
+import * as tileConfig from "./ui/tile-config.mjs";
+import * as emitterPip from "./ui/emitter-pip.mjs";
 import * as lightItems from "./model/light-items.mjs";
+import * as carry from "./model/carry.mjs";
 import * as buffDriver from "./model/buff-driver.mjs";
 import * as itemDescriptor from "./ui/item-descriptor.mjs";
 import * as lightItemEditor from "./ui/light-item-editor.mjs";
@@ -49,8 +60,11 @@ import * as clip from "./render/clip.mjs";
 import * as pool from "./render/pool.mjs";
 import * as renderer from "./render/renderer.mjs";
 import * as desaturate from "./render/desaturate.mjs";
+import * as colorationBlend from "./render/coloration-blend.mjs";
 import * as greyscale from "./render/greyscale.mjs";
 import * as darknessMask from "./render/darkness-mask.mjs";
+import * as obstructed from "./render/obstructed.mjs";
+import * as attenuatedRender from "./render/attenuated.mjs";
 import * as ambient from "./render/ambient.mjs";
 import * as soften from "./render/soften.mjs";
 import * as darknessTexture from "./render/darkness-texture.mjs";
@@ -95,11 +109,16 @@ Hooks.once("init", () => {
   cellOverlay.registerSettings();
   renderer.registerSettings();
   desaturate.registerSettings();
+  // Overlapping lights take the strongest tint rather than adding (§6.4.9). Patched at `init`,
+  // before any light source builds its meshes.
+  colorationBlend.registerSettings();
+  colorationBlend.install();
   // Greyscale as a region rather than a screen (§6.2.11): Foundry's five desaturation routes zeroed,
   // one pass on `canvas.environment` in their place. Registered before `visuals`, which reads the fog
   // dial by name.
   greyscale.registerSettings();
   darknessMask.registerSettings();
+  obstructed.registerSettings();
   ambient.registerSettings();
   // The tier → darkness-level table, as four world settings (§10.5). Registered before
   // anything reads a tier so the stored table is in force from the first query.
@@ -110,6 +129,8 @@ Hooks.once("init", () => {
   // The light-item table and the fuel-use switch (§12.8). After `presets`, since an entry names a
   // preset and `resolve` drops one whose preset the world has deleted.
   lightItems.registerSettings();
+  // The badge on a token carrying a light effect (§12.9.2). Per user.
+  emitterPip.registerSettings();
   // Both menus, after both keys. Foundry lists menus in registration order, so this pair is also the
   // order they appear in: the light sources a table actually touches ahead of the presets behind
   // them. Splitting the menus from their keys is what lets that order be chosen freely.
@@ -130,6 +151,7 @@ Hooks.once("init", () => {
   // A light's zones painted at a fixed brightness per tier rather than relative to the ground
   // beneath them (§6.2.9). Registered here, where `_updateCommonUniforms` reads it.
   clip.registerSettings();
+  clip.patchColoration();
   // The step past that: a light's brightness drawn as a region in the same map the ground uses,
   // instead of as Foundry's radial falloff (§7.0 step 6).
   lightRamps.registerSettings();
@@ -139,6 +161,7 @@ Hooks.once("init", () => {
   senses.registerSettings();
   umbra.registerSettings();
   observer.registerSettings();
+  motion.registerSettings();
   // §3.4's six numbers, and the window that edits them (§10.10). Same rule as the menus below:
   // the keys are registered here, by the module that reads them, before the menu that edits them
   // by name.
@@ -154,6 +177,7 @@ Hooks.once("init", () => {
   // Hides its settings row from players at `ready` — client-scoped, so Foundry's own world-scope
   // filter cannot do it.
   observer.registerHooks();
+  motion.registerHooks();
 
   // The vision layer's verdicts, handed down to the suppression layer. Injected rather than imported
   // so the dependency runs one way only — see `setVisionModel`.
@@ -206,11 +230,16 @@ Hooks.once("init", () => {
   lightingSocket.registerHooks();
   // The Token HUD light button (§12.9) and the fuel clock (§12.8).
   tokenHud.registerHooks();
+  tileHud.registerHooks();
+  tileConfig.registerHooks();
+  emitterPip.registerHooks();
   // The record reader, injected rather than imported: `light-items` is read *by* `companion`'s
   // consumers and must not import it back. Same seam and same reason as `suppression.setVisionModel`
   // and `perception.setUmbraModel`.
   lightItems.setRecordReader(companion.list);
   lightItems.registerHooks();
+  // A lit item handed over, dropped or looted keeps burning on its new bearer (§12.8.1).
+  carry.registerHooks();
   // The per-item descriptor (§12.7): its section on the item sheet's Advanced tab, and the driver
   // that turns a buff's active state into a light. The driver's `canvasReady` hook must be
   // registered after `companion`'s, so the sources for the scene exist before anything reconciles
@@ -224,7 +253,7 @@ Hooks.once("init", () => {
   // rebuilds it.
   // The management window (§12.10), as a button on the Lighting scene controls. Registration order
   // against `sceneConfig.registerSceneControls` does not matter — that one deletes and renumbers
-  // core's tools while this only adds a key, and the two never touch the same entry. `order: 5.5`
+  // core's tools while this only adds a key, and the two never touch the same entry. `order: 6.5`
   // is what places it, after the four tier buttons and before core's reset and clear.
   effectsWindow.registerSceneControls();
   // A region's *shape* changes on `updateRegion` and its *values* on `updateRegionBehavior`,
@@ -279,6 +308,22 @@ Hooks.once("init", () => {
   // light perception reveals (§4.3). Separate from `clip.patchVisibility` because `render/` must not
   // import from `vision/`.
   umbraMask.applyPatch();
+  // §4.3.5: obstructed ground's mask, fed by the carve above and read by the two filters below.
+  obstructed.registerHooks();
+  // §4.3.6: attenuated ground, composited into the vision mask.
+  attenuatedRender.registerHooks();
+
+  // Fog explores the global-light erase's hard boundary, not its blurred rim (§6.4.5).
+  darknessTexture.patchFogCommit();
+
+  // And with the current observer's erase set, not one a frame stale (§6.4.5).
+  tierPaint.patchVisibility();
+
+  // And with lights already sized for the current selection's low-light vision (§4.4d). Installed
+  // last so it runs first: the repaint above has to see the new radii.
+  llv.patchVisibility();
+  // §9.14: a held refresh runs none of the above.
+  publish.applyPatch({ beforePublish: () => renderer.rebuild() });
 
   // The darkness layer is the one effects layer core never vision-masks, so a darkness source
   // draws through walls. A prototype patch on the layer's `_draw`, at `init` because the canvas
@@ -320,6 +365,7 @@ Hooks.once("setup", () => {
   // during `init`, so this must follow it, and run once, so the chain does not grow a link per canvas
   // draw.
   llv.applyMixin();
+  llv.gatePf1Reinit();
 
   // Must follow `llv.applyMixin()` — both wrap `CONFIG.Token.objectClass`, each guarding on its own
   // static mark, so order decides the chain but not whether both apply.
@@ -340,15 +386,11 @@ Hooks.once("setup", () => {
 Hooks.on("canvasInit", () => {
   suppression.applyMixin();
   clip.applyMixin();
-  // A core oversight rather than one of this module's, though this module is what makes it visible:
-  // a darkness sweep indexes each edge with its own source type, and `darkness` is not one of the
-  // four wall restrictions, so every wall blocks it — windows and open doors included. See
-  // `clip.patchDarknessWalls`.
-  clip.patchDarknessWalls();
 });
 
 Hooks.once("ready", () => {
   game.pf1Lighting = {
+    motionSwitches: motion.switches,
     // The supported surface — DESIGN.md §11. Everything else on this object is a debug readout: it
     // logs, gains and loses fields as diagnoses need them, and several entries hand back live
     // internals. `api` is the half that promises not to change under a consumer, and `api.version`
@@ -473,6 +515,8 @@ Hooks.once("ready", () => {
       // scene controls; this is the console route to the same list.
       window: effectsWindow.open,
       onScene: effectsWindow.status,
+      // The token badge (§12.9.2). `fontReady: false` means nothing can draw yet.
+      pips: emitterPip.status,
 
       // Buffs that emit light (§12.7). `status()` lists the records this driver owns on the current
       // scene — every one of them `emit:<itemId>` — and `reconcile(actor)` runs the comparison by
@@ -573,6 +617,8 @@ Hooks.once("ready", () => {
       stats: field.stats,
       explain: field.explain,
       invalidate: field.invalidate,
+      // §9.12: recomputes, and identical re-initialisations the content check absorbed.
+      cacheStats: field.cacheStats,
     },
 
     // The renderer (DESIGN.md §6)
@@ -603,6 +649,10 @@ Hooks.once("ready", () => {
       // real and every cell it lands on was already at or below the clamp.
       paint: tierPaint.stats,
       repaint: () => tierPaint.repaint({ force: true }),
+      // The last repaint request, quietly: when, observers seen, skipped as unchanged or not.
+      lastRepaint: tierPaint.lastRepaint,
+      // The last 40 repaint requests and the select, release, and lighting-refresh events around them.
+      repaintLog: tierPaint.repaintLog,
       // §4.3.1's clamp as a point query — is this point outside every observer's line of sight, and
       // so drawn Dark whatever the model says is there. `true` where the readout reads Dark.
       unseenAt: tierPaint.unseenAt,
@@ -619,8 +669,12 @@ Hooks.once("ready", () => {
       // Since §6.4.7 it also reports the wall mask: `sharpWalls: true` with `wall.segments: 0` on
       // a walled scene means every edge reported `light === NONE` and there is nothing to protect.
       blur: fieldBlur.status,
-      // §6.4.7 on its own — the segments the blur is held off, and how wide the band is.
+      cornerBlur: fieldBlur.setCornerPass,
+      // §6.4.7 on its own — the walls the blur stops at, and how wide the barrier lines are drawn.
       walls: wallMask.status,
+      // §6.4.9 — how many lights' coloration meshes carry which blend. Everything under
+      // `MAX_COLOR` with the switch on; any `SCREEN` means a mesh was built before the patch.
+      coloration: colorationBlend.status,
 
       // §6.2.9 — what each light's zones resolved to, in luminance, against the ladder they should
       // land on. The one readout answering whether Normal is the same brightness in a dim room as in
@@ -798,6 +852,19 @@ Hooks.once("ready", () => {
       regionsFor: umbra.regionsFor,
       isEnabled: umbra.isUmbraPerceptionEnabled,
       mask: umbraMask.status,
+      // The last refresh's counters, quietly; safe to call every frame.
+      lastPass: umbraMask.lastPassReport,
+      // §4.3.2: registered withheld-region providers.
+      withheld: withheld.list,
+      // §4.3.3: registered revealed-region providers.
+      revealed: revealed.list,
+      // §4.3.4: registered unexplored-region providers.
+      unexplored: unexplored.list,
+      // §4.3.5: obstructed ground, its mask, and a red overlay of it.
+      obstructed: obstructed.status,
+      showObstructed: obstructed.show,
+      // §4.3.6: attenuated ground's providers, layers and counters.
+      attenuated: attenuatedRender.status,
       invalidate: umbra.invalidate,
       // `stats().rebuildMs` is the cold path by construction; this is the only readout that
       // exercises the one `perceivedTier` actually calls.

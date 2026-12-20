@@ -178,6 +178,7 @@ export function draw({
       region: info.regionPolygons,
       halfAngle,
       graze,
+      surfaceCap: info.surfaceCap,
     });
     if (!result) continue;
 

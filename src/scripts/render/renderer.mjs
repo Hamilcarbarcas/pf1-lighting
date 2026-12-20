@@ -25,6 +25,7 @@ import { t } from "../i18n.mjs";
 import { isNativeSuppressionDisabled } from "../suppression.mjs";
 import { flag } from "../settings-cache.mjs";
 import * as field from "../model/field.mjs";
+import * as motion from "../vision/motion.mjs";
 import {
   emitters as allEmitters,
   suppressors as registrySuppressors,
@@ -106,6 +107,35 @@ const active = () => flag(SETTING_RENDER);
 /** Polygon area, for picking which piece of a split cell the real source keeps. */
 function area(polygon) {
   return Math.abs(polygon?.signedArea?.() ?? 0);
+}
+
+/**
+ * One emitter's `clip` cells as the shapes to draw: a piece of a holed ring (`cell.whole`, from
+ * `field.sourcePieces`) is drawn as that ring with its holes, once, and any other cell as itself.
+ *
+ * @remarks
+ * DESIGN.md §6.2.1, "Holes instead of cuts" (2026-12-06). The pieces of one ring share a domain and
+ * so a base, which is what makes the first piece's zones right for the whole.
+ *
+ * @returns {{cell: object, polygon: PIXI.Polygon, holes: PIXI.Polygon[]|null, size: number}[]}
+ *   Largest first
+ */
+function drawUnits(cells) {
+  const units = [];
+  const byWhole = new Map();
+  for (const cell of cells) {
+    const whole = cell.whole;
+    if (!whole?.holes?.length) {
+      units.push({ cell, polygon: cell.polygon, holes: null, size: area(cell.polygon) });
+      continue;
+    }
+    if (byWhole.has(whole)) continue;
+    const size = area(whole.outer) - whole.holes.reduce((sum, hole) => sum + area(hole), 0);
+    const unit = { cell, polygon: whole.outer, holes: whole.holes, size };
+    byWhole.set(whole, unit);
+    units.push(unit);
+  }
+  return units.sort((a, b) => b.size - a.size);
 }
 
 /**
@@ -247,7 +277,8 @@ function withheld(zones, base) {
   // sampled per fragment from the darkness-level texture. `getCorrectedColor(UNLIT)` then returns
   // that same per-fragment value for all three zones and `FRAGMENT_END` mixes it with itself: the
   // mesh paints what the texture already said, everywhere, contributing nothing at any brightness.
-  return { ...zones, inner: 0, band: 0, tiers: undefined };
+  // The colour still follows the light's real zones (`clip.setColorTiers`).
+  return { ...zones, inner: 0, band: 0, tiers: undefined, colorTiers: zones.tiers };
 }
 
 /**
@@ -276,6 +307,9 @@ export function rebuild({ force = false } = {}) {
       ui.notifications?.warn(t("Notify.RendererNeedsSuppression"));
     }
   }
+
+  // §9.14: lights and the ground go out with the rest of a held step, which rebuilds as it's released.
+  if (!force && motion.isHolding()) return lastStats;
 
   const current = field.get();
   if (!force && current === lastField) return lastStats;
@@ -306,16 +340,29 @@ export function rebuild({ force = false } = {}) {
     touched.add(source);
 
     // Largest piece to the real source; the rest become clones carrying the same animation config,
-    // so a split torch still flickers as one torch (§6.2.4).
-    cells.sort((a, b) => area(b.polygon) - area(a.polygon));
-    const [primary, ...rest] = cells;
-    const split = cells.length > 1;
+    // so a split torch still flickers as one torch (§6.2.4). A piece of a holed ring is drawn as the
+    // ring, holes and all, so a tent or a darkness inside a light no longer cuts it (§6.2.1).
+    const units = drawUnits(cells);
+    const [primaryUnit, ...rest] = units;
+    const primary = primaryUnit.cell;
+    // Holes and a darkness's cut need hard edges too: the soft-edge passes cannot take holes, and the
+    // cut has a longer fade of its own (`clip.meshCut`).
+    const bite = primary.clipped ? (primary.bite ?? null) : null;
+    const split = (units.length > 1) || !!primaryUnit.holes || !!bite;
 
-    if (clip.assign(source, primary.clipped ? primary.polygon : null)) restage.add(source);
+    if (clip.assign(
+      source,
+      primary.clipped ? primaryUnit.polygon : null,
+      primary.clipped ? primaryUnit.holes : null,
+      bite
+    )) {
+      restage.add(source);
+    }
     // The other half of the hide below: a source put out on one rebuild and lit again on the next
     // has to be told, or it stays dark for the rest of the session. Every per-source flag this file
-    // sets needs both directions — the same rule as `pool.fill`'s.
-    clip.setHidden(source, false);
+    // sets needs both directions — the same rule as `pool.fill`'s. Restaged on change, since a
+    // hidden light's reveal is withheld too and core's light cache redraws only on a new `updateId`.
+    if (clip.setHidden(source, false)) restage.add(source);
     // A split cell's pieces must abut with no fade, or the seam shows — a dark line if they meet, a
     // bright one if they overlap (coloration blends additively).
     if (clip.setHardEdges(source, split)) restage.add(source);
@@ -339,13 +386,15 @@ export function rebuild({ force = false } = {}) {
     if (clip.setLevel(source, primaryZones.inner, primaryZones.band, primaryZones.tiers)) {
       restage.add(source);
     }
+    if (clip.setColorTiers(source, primaryZones.colorTiers ?? primaryZones.tiers)) restage.add(source);
 
-    for (const cell of rest) {
+    for (const { cell, polygon, holes } of rest) {
       clones++;
       const zones = zonesFor(cell);
       const clone = pool.fill({
         kind: "light",
-        polygon: cell.polygon,
+        polygon,
+        holes,
         x: source.x,
         y: source.y,
         elevation: source.elevation ?? 0,
@@ -367,6 +416,7 @@ export function rebuild({ force = false } = {}) {
         // paint relative while the piece the real source kept painted absolute: the seam this list
         // of properties exists to prevent.
         tiers: zones.tiers,
+        colorTiers: zones.colorTiers ?? zones.tiers,
         attenuation: source.data?.attenuation,
         color: source.data?.color ?? null,
         // The comment above claimed this for months and the code never did it. A split cell's
@@ -379,6 +429,9 @@ export function rebuild({ force = false } = {}) {
         // and the cut shows as a beat rather than a line.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        // Coloration, luminosity and the rest: without them the clone drew at the class defaults and
+        // the cut showed as an arc on any light set otherwise (2026-12-06). See `pool.LOOK_KEYS`.
+        look: source.data,
         // Passed in, not set afterwards. `_initializeSoftEdges` runs inside `initialize()`, so the
         // old `clip.setHardEdges(clone, true)` here landed a rebuild too late — and on a pooled
         // source it then never cleared. See the note in `pool.fill`.
@@ -402,7 +455,8 @@ export function rebuild({ force = false } = {}) {
   for (const entry of allEmitters()) {
     if (entry.isGlobal || touched.has(entry.source)) continue;
     if (clip.assign(entry.source, null)) restage.add(entry.source);
-    clip.setHidden(entry.source, true);
+    // Restaged on change: see the matching line above.
+    if (clip.setHidden(entry.source, true)) restage.add(entry.source);
   }
 
   // --- `reduced` — the emitter's own geometry at a lowered set tier (§3.2.1). ---
@@ -426,11 +480,13 @@ export function rebuild({ force = false } = {}) {
       level: zones.inner,
       bandLevel: zones.band,
       tiers: zones.tiers,
+      colorTiers: zones.colorTiers ?? zones.tiers,
       // Same reason as the `clip` clones above: attenuation drives both `SWITCH_COLOR` and
       // `FALLOFF`, so omitting it gives the fill a different curve from the light it stands in for.
       // Harmless while `reduced` stays unreachable under the `darkness` preset.
       attenuation: cell.emitter.source.data?.attenuation,
       color: cell.emitter.source.data?.color ?? null,
+      look: cell.emitter.source.data,
     });
   }
 
@@ -495,6 +551,7 @@ export function rebuild({ force = false } = {}) {
         // clones had before they carried `animation`.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        look: source.data,
       });
     }
   }
@@ -528,6 +585,17 @@ export function rebuild({ force = false } = {}) {
   const litSuppressors = new Set();
   const ambientTier = sceneTier;
 
+  // Every piece a darkness source draws. The violet fades at its edge but not where another piece
+  // carries it on, so each is told the rest (`clip.setFade`).
+  const violet = [];
+  for (const [suppressor, cells] of bySuppressor) {
+    for (const cell of cells) {
+      const { strength, animationOnly } = darkeningPlan(ambientTier, cell.tier ?? TIER.DARK, suppressor.source);
+      if (animationOnly || (strength > 0)) violet.push(cell.polygon);
+    }
+  }
+  const others = (polygon) => violet.filter((other) => other !== polygon);
+
   for (const [suppressor, cells] of bySuppressor) {
     const source = suppressor.source;
     litSuppressors.add(source);
@@ -548,6 +616,7 @@ export function rebuild({ force = false } = {}) {
     else fills++;
 
     if (clip.assign(source, primary.clipped ? primary.polygon : null)) restage.add(source);
+    clip.setFade(source, drawn ? others(primary.polygon) : null);
     clip.setStrength(source, plan.strength, plan.animationOnly);
     // Alpha alone does not stop a darkness source drawing (measured 2026-08-22), and lowering it
     // makes the darkness harder rather than fainter, so not drawing is the only off.
@@ -574,6 +643,7 @@ export function rebuild({ force = false } = {}) {
         // of the cut and sits still on the other — the same failure the light clones had.
         animation: source.data?.animation,
         seed: source.data?.seed,
+        fade: others(cell.polygon),
       });
       clip.setStrength(clone, clonePlan.strength, clonePlan.animationOnly);
     }
@@ -587,6 +657,7 @@ export function rebuild({ force = false } = {}) {
   for (const entry of registrySuppressors()) {
     if (litSuppressors.has(entry.source)) continue;
     if (clip.assign(entry.source, null)) restage.add(entry.source);
+    clip.setFade(entry.source, null);
     clip.setStrength(entry.source, 0);
     clip.setHidden(entry.source, true);
   }
@@ -658,9 +729,11 @@ export function reset() {
   for (const source of [...canvas.effects.lightSources, ...canvas.effects.darknessSources]) {
     clip.assign(source, null);
     clip.setLevel(source, undefined);
+    clip.setColorTiers(source, undefined);
     clip.setStrength(source, undefined);
     clip.setHidden(source, false);
     clip.setHardEdges(source, false);
+    clip.setFade(source, null);
   }
 
   pool.begin();
@@ -750,6 +823,45 @@ export function registerHooks() {
   // does (`placeables/light.mjs:328`). Without this, dropping a dragged light left the render
   // showing its old position until something unrelated fired.
   Hooks.on("refreshAmbientLight", schedule);
+  // A light re-initialised through its placeable (`initializeLightSource`, which is how PF1 resizes
+  // every light for low-light vision after a selection change) fires none of the hooks above; it
+  // only requests `refreshLighting`, which ends in `lightingRefresh`. Without it a GM deselecting a
+  // token kept the selected token's low-light radii in the render until something unrelated fired
+  // (DESIGN.md §9.12; masked until then by the repeat recomputes that section removed).
+  Hooks.on("lightingRefresh", schedule);
+
+  // The scene's own ambience — global illumination, darkness level, ambient colours. None of the
+  // three above fire for it, and the render was only ever kept current by accident: a scene change
+  // ends in `canvas.environment.initialize()`, which requests `refreshVision`, which reaches
+  // `CanvasVisibility#restrictVisibility`, which sets a render flag on *every token placeable* — so
+  // `refreshToken` fired once per token and the schedule above caught it.
+  //
+  // On a scene with no tokens that loop is empty and nothing fires at all, which is the bug
+  // (2026-09-15: turning global illumination on or off did nothing until a token was dropped). The
+  // path is doubly unreliable: `Scene##onUpdate` tests `changedKeys.has("globalLight")`, but a v13
+  // scene's flat key is `environment.globalLight.enabled`, so the `canvas.perception.initialize()`
+  // that would have fired `initializeLightSources` is never reached either.
+  //
+  // `initializeCanvasEnvironment` is the direct signal, called at the end of
+  // `EnvironmentCanvasGroup#initialize` for every one of those changes. It also fires per frame of a
+  // darkness animation, which costs nothing: `ambientBrightness()` is quantised to a tier, so the
+  // field signature only moves on a crossing and every other frame bails on the reference compare.
+  Hooks.on("initializeCanvasEnvironment", schedule);
+
+  // Deletion, which is the one token change `refreshToken` structurally cannot carry: the placeable
+  // is torn down before anything could set a render flag on it, so the hook that wakes this for
+  // every other token event fires for the last time *before* the token is gone.
+  //
+  // Both halves of a rebuild move when a token goes. A token carrying a light drops an emitter, so
+  // the field changes; a token that was the observer drops a vision source, so `render/paint.mjs`'s
+  // clamp changes. `model/registry.mjs` already invalidates on this hook — it is only the asking
+  // that was missing, the same shape as the `initializeCanvasEnvironment` gap above.
+  //
+  // The symptom was deleting the last token on a scene leaving that token's own point of view
+  // painted, and nothing shifting it until another token was placed or the scene reloaded
+  // (2026-09-15). `paint`'s signature is `[field, ...los]`, so the vanished source *is* detectable —
+  // the pass simply never ran again.
+  Hooks.on("deleteToken", schedule);
 
   Hooks.on("canvasReady", () => {
     lastField = null;

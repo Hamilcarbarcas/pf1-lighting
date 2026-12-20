@@ -34,7 +34,11 @@ import { castsUmbra } from "../model/contest.mjs";
 /** Every edge this module owns is keyed under this, so reconciliation never touches a wall. */
 const EDGE_PREFIX = `${MODULE_ID}.umbra`;
 
-/** Ids currently registered in `canvas.edges`. */
+/**
+ * Ids currently registered in `canvas.edges`, the viewed level's edges. Edges belong to a Level and
+ * outlive a canvas draw on v14, so these are removed at teardown, while `canvas.edges` still points
+ * at the old level, and forgotten when core rebuilds the scene's edges itself (`initializeEdges`).
+ */
 let owned = new Set();
 
 /** The field object the current edges were derived from. */
@@ -111,7 +115,7 @@ export function clear() {
  * @returns {object|null} stats, or null if nothing was done
  */
 export function sync({ force = false } = {}) {
-  if (!canvas?.ready || !canvas.edges) return null;
+  if (!canvas?.ready || !canvas.edges || !canvas.scene?.initializedEdges) return null;
 
   const current = field.get();
   if (!force && current === lastField) return lastStats;
@@ -123,6 +127,7 @@ export function sync({ force = false } = {}) {
   const next = new Set();
   const Edge = foundry.canvas.geometry.edges.Edge;
   let count = 0;
+  let changed = false;
 
   for (const [rank, rings] of byRank) {
     for (let r = 0; r < rings.length; r++) {
@@ -131,30 +136,41 @@ export function sync({ force = false } = {}) {
         const a = ring[i];
         const b = ring[(i + 1) % ring.length];
         const id = `${EDGE_PREFIX}.${rank}.${r}.${i}`;
+        next.add(id);
+        count++;
+        const ax = a.X / CLIPPER_SCALE;
+        const ay = a.Y / CLIPPER_SCALE;
+        const bx = b.X / CLIPPER_SCALE;
+        const by = b.Y / CLIPPER_SCALE;
+        // The rank is in the id, so an edge with the same ends is the same edge.
+        const old = canvas.edges.get(id);
+        if (old && (old.a.x === ax) && (old.a.y === ay) && (old.b.x === bx) && (old.b.y === by)) continue;
+        changed = true;
 
         canvas.edges.set(
           id,
           new Edge(
-            { x: a.X / CLIPPER_SCALE, y: a.Y / CLIPPER_SCALE },
-            { x: b.X / CLIPPER_SCALE, y: b.Y / CLIPPER_SCALE },
+            { x: ax, y: ay },
+            { x: bx, y: by },
             {
               id,
-              type: "darkness",
+              // Core's type for edges a source makes: sight, light and darkness sweeps include it at
+              // their priority, and drop any type they do not know (`clockwise-sweep.mjs:162-174`).
+              type: "source",
               // Light must pass straight through, or the model loses the unsuppressed baseline the
               // contest is computed from — §4.1.1 path 1, the original reason darkness edges were
-              // disabled at all.
-              light: CONST.WALL_SENSE_TYPES.NONE,
-              sight: CONST.WALL_SENSE_TYPES.NORMAL,
+              // disabled at all. Darkness too: a darkness sweep must not stop at another's umbra.
+              light: CONST.EDGE_SENSE_TYPES.NONE,
+              darkness: CONST.EDGE_SENSE_TYPES.NONE,
+              sight: CONST.EDGE_SENSE_TYPES.NORMAL,
               // Bidirectional. One-directional edges are ignored facing away from the origin
               // (`clockwise-sweep.mjs:250-253`), silently deleting the 360° umbra an observer
               // standing inside a darkness must have (§4.3).
-              direction: CONST.WALL_DIRECTIONS.BOTH,
+              direction: CONST.EDGE_DIRECTIONS.BOTH,
               priority: rank,
             }
           )
         );
-        next.add(id);
-        count++;
       }
     }
   }
@@ -162,7 +178,9 @@ export function sync({ force = false } = {}) {
   // Reconcile rather than clear-and-rebuild: surviving ids keep their identity, and an unchanged
   // scene does no deletion work at all.
   for (const id of owned) {
-    if (!next.has(id)) canvas.edges.delete(id);
+    if (next.has(id)) continue;
+    canvas.edges.delete(id);
+    changed = true;
   }
   owned = next;
 
@@ -173,11 +191,14 @@ export function sync({ force = false } = {}) {
     // if vision starts feeling slow.
     edges: count,
     ms: Math.round((performance.now() - t0) * 100) / 100,
+    changed,
   };
 
   // Vision only. Requesting lighting here would close the loop §8.3 warns about, for no gain:
-  // these edges are invisible to light sweeps.
-  canvas.perception.update({ initializeVision: true, refreshVision: true });
+  // these edges are invisible to light sweeps. Only on a change: every light that moves changes the
+  // field, and `initializeVision` re-sweeps every observer and switches off vision masking until
+  // the next refresh (§9.14).
+  if (changed) canvas.perception.update({ initializeVision: true, refreshVision: true });
 
   return lastStats;
 }
@@ -213,4 +234,12 @@ export function registerHooks() {
   }
 
   Hooks.on("canvasTearDown", () => clear());
+
+  // Core cleared every level's edges, ours included: forget the ids and put them back once.
+  Hooks.on("initializeEdges", (scene) => {
+    if (scene !== canvas?.scene) return;
+    owned = new Set();
+    lastField = null;
+    schedule();
+  });
 }

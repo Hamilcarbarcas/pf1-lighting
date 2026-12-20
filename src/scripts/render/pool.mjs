@@ -11,8 +11,8 @@
  */
 
 import { MODULE_ID, SYNTHETIC_MARK } from "../constants.mjs";
-import { HARD_EDGES, HIDDEN } from "../constants.mjs";
-import { setLevel } from "./clip.mjs";
+import { DARK_FADE, HARD_EDGES, HIDDEN, RENDER_HOLES } from "../constants.mjs";
+import { setColorTiers, setLevel } from "./clip.mjs";
 
 /** Built lazily, to extend whatever `limits` and this module's own mixins installed. */
 const classes = { light: null, darkness: null };
@@ -67,6 +67,17 @@ function syntheticClass(kind) {
   return classes[kind];
 }
 
+/**
+ * How a light looks, as opposed to where it reaches: the light-config fields a fill copies from the
+ * light it stands in for (`base-light-source.mjs` and `point-effect-source.mjs` `defaultData`).
+ *
+ * Found 2026-12-06 as arcs on a torch with a color or an animation, along each cut where spill bands
+ * split it into pieces. Each clone drew at the class defaults (coloration 1, luminosity 0.5, alpha
+ * 0.5, ...) while the piece the real source kept drew at the light's own, so the cut showed wherever
+ * the two differed. Invisible on a plain light only because its settings are those defaults.
+ */
+const LOOK_KEYS = Object.freeze(["alpha", "coloration", "contrast", "luminosity", "saturation", "shadows", "priority"]);
+
 /* -------------------------------------------- */
 
 const pools = { light: [], darkness: [] };
@@ -116,6 +127,8 @@ export function begin() {
  * @param {number} [options.bandLevel] - Foundry lighting level for the outer band, when it differs
  *   from `level`. `dimLevelCorrection` and `brightLevelCorrection` are separate uniforms, so a
  *   light's two zones can carry two different tiers natively.
+ * @param {{inner: number, band: number, base: number}} [options.colorTiers] - The zones the light's
+ *   colour follows (`clip.setColorTiers`). Default `tiers`.
  * @param {{inner: number, band: number, base: number}} [options.tiers] - The same two zones as
  *   tiers, plus the ground tier beneath them (§6.2.9). Passed alongside `level`/`bandLevel` rather
  *   than instead: the levels are what Foundry's relative path uses, which runs with the
@@ -133,6 +146,13 @@ export function begin() {
  * @param {object} [options.animation] - The emitter's animation config, for a split cell's clones.
  *   Omitted leaves the clone still, which is what a split animated light must not be.
  * @param {number} [options.seed] - Keeps a clone in phase with the piece it was split from
+ * @param {PIXI.Polygon[]} [options.holes] - Rings inside `polygon` not to draw (§6.2.1). Needs hard
+ *   edges; the caller passes `hardEdges: true` with them.
+ * @param {PIXI.Polygon[]|null} [options.fade] - For a darkness, the other drawn pieces: fades its edge
+ *   except against them. See `clip.setFade`.
+ * @param {object} [options.look] - The `data` of the light this fill stands in for; its
+ *   {@link LOOK_KEYS} are copied. Omitted gives the class defaults, right only for a fill that
+ *   stands in for no light.
  * @param {boolean} [options.hidden] - Withhold the mesh. The only thing that stops a darkness clone
  *   drawing — alpha and strength do not (§6.2.3) — and, like the edge flags, always assigned.
  *   Defaults to visible.
@@ -148,16 +168,23 @@ export function fill({
   level,
   bandLevel,
   tiers,
+  colorTiers = tiers,
   color,
   attenuation,
   softEdges = false,
   hardEdges = !softEdges,
   animation,
   seed,
+  look,
+  holes,
+  fade = null,
   hidden = false,
 }) {
   const source = take(kind);
   source.directPolygon = polygon;
+  // Every fill, like the flags below: a slot once given holes would otherwise keep them.
+  source[RENDER_HOLES] = holes?.length ? holes : null;
+  source[DARK_FADE] = fade;
 
   // The third flag needing assignment on every fill, and the third time this has bitten (found
   // 2026-08-25). Nothing wrote `HIDDEN` here, so a pooled darkness clone was always drawn — at full
@@ -209,6 +236,9 @@ export function fill({
     x,
     y,
     elevation,
+    // The viewed level, stated on every fill: core defaults it only when unset
+    // (`base-effect-source.mjs:251`), so a pooled source would otherwise keep its first level.
+    level: canvas.level?.id ?? null,
     radius: Math.max(useDim, useBright, emission ? 0 : span),
     dim: useDim,
     bright: useBright,
@@ -245,11 +275,15 @@ export function fill({
     animation: animation ?? { type: null, speed: 5, intensity: 5, reverse: false },
     seed: seed ?? null,
   };
+  // The same rule for the look: every key, every fill, `null` for the class default.
+  for (const key of LOOK_KEYS) data[key] = look?.[key] ?? null;
 
   // Pin the rendered tier. §6.2.3 — the five tiers are exactly Foundry's levels, so this is an
   // assignment rather than an approximation. Set before `initialize` so the first uniform update
   // already carries it.
   setLevel(source, level, bandLevel, tiers);
+  // Every fill, like the flags above.
+  setColorTiers(source, colorTiers);
 
   source.initialize(data);
   source.add();

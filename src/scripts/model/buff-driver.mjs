@@ -152,22 +152,20 @@ function run(actor, options) {
  * Did this update touch the descriptor?
  *
  * @remarks
- * Both spellings, because clearing a flag arrives as `-=emits` rather than as `emits: null`, and a
- * GM switching a descriptor off is exactly the case that has to reach the light already burning.
+ * A cleared descriptor arrives under its own key too (v14 deletes with the `_del` operator, not a
+ * `-=` key), and a GM switching a descriptor off is exactly the case that has to reach the light
+ * already burning.
  */
 function touchesDescriptor(changes) {
-  const flags = changes?.flags?.[MODULE_ID];
-  if (!flags) return false;
-  return Object.keys(flags).some(
-    (key) => key === descriptor.EMITS_FLAG || key === `-=${descriptor.EMITS_FLAG}`
-  );
+  return foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.${descriptor.EMITS_FLAG}`);
 }
 
 export function registerHooks() {
-  // Covers toggle, create-while-active, delete-while-active and duration expiry — one hook for all
-  // four (`item-buff.mjs:52`, `:68`, `:93`).
-  Hooks.on("pf1ToggleActorBuff", (actor, item, active) => {
-    run(actor, { off: active ? [] : [item?.id] });
+  // Covers toggle, create-while-active, delete-while-active and duration expiry: one hook for all
+  // four (`models/item/buff-model.mjs:103`, `:133`, `:157`).
+  Hooks.on("pf1.item.toggle", (item, active) => {
+    if (item?.type !== "buff" || !item.actor) return;
+    run(item.actor, { off: active ? [] : [item.id] });
   });
 
   // The descriptor edited on a buff that is already active: nothing about the buff's state changed,

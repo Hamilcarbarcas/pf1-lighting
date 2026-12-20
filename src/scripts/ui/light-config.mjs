@@ -94,12 +94,12 @@ const FLAG = `flags.${MODULE_ID}.config`;
  * The document whose flags the sheet is editing.
  *
  * @remarks
- * Three shapes, one function. `AmbientLightConfig` previews into a clone and exposes `preview`;
- * `TokenConfig` and `PrototypeTokenConfig` both answer `token` through their shared mixin, which
- * already resolves to the preview when there is one (`sheets/token/prototype-config.mjs:53-55`).
+ * Three shapes, one function. `AmbientLightConfig` previews into a clone and exposes `_preview`
+ * (v14 deprecated the public `preview` getter); `TokenConfig` and `PrototypeTokenConfig` both answer
+ * `token` through their shared mixin, which already resolves to the preview when there is one.
  */
 function subject(app) {
-  return app.preview ?? app.token ?? app.document ?? null;
+  return app._preview ?? app.token ?? app.document ?? null;
 }
 
 /** Current module config, straight off the flags rather than through `getFlag`. */
@@ -978,9 +978,31 @@ export function status() {
 
 /* -------------------------------------------- */
 
+/**
+ * The light palette: no section of ours, and its Darkness Activation range hidden while a selected
+ * light carries one of our tier ranges.
+ *
+ * @remarks
+ * Decision LT-5. The palette is an `AmbientLightConfig` subclass, so this hook reaches it, but it
+ * edits many lights at once and has no single light's flags to show. A range typed there would be
+ * overwritten by {@link syncLights} for every light set through our tiers, so it is not offered.
+ * Core re-renders the palette on every change of selection, so the test follows the selection.
+ */
+function paletteHide(app, element) {
+  const tiered = (app.controlled ?? []).some((light) => {
+    const config = light.flags?.[MODULE_ID]?.config;
+    return storedTier(config?.activeFrom) !== null && storedTier(config?.activeTo) !== null;
+  });
+  if (!tiered) return;
+  const root = element instanceof HTMLElement ? element : element?.[0];
+  const row = root?.querySelector('[name="config.darkness.min"]')?.closest(".form-group");
+  if (row) row.hidden = true;
+}
+
 export function registerHooks() {
   Hooks.on("renderAmbientLightConfig", (app, element) => {
     try {
+      if (app.options.id === "ambient-light-palette") return paletteHide(app, element);
       inject(app, element, "config");
     } catch (error) {
       console.error(`${MODULE_ID} | light config injection failed`, error);

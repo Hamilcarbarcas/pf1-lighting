@@ -68,7 +68,10 @@
  */
 
 import { MODULE_ID } from "../constants.mjs";
+import { flag, number } from "../settings-cache.mjs";
 import { TIER, darknessTable } from "../model/tiers.mjs";
+import * as obstructed from "./obstructed.mjs";
+import { greyInputs } from "./greyscale.mjs";
 
 export const SETTING_DARKNESS_MASK = "maskDarknessByVision";
 
@@ -150,12 +153,7 @@ let fowPatched = false;
 
 /** How far explored-but-currently-unseen ground is taken toward black, 0..1. */
 export function unseenDimming() {
-  try {
-    const value = game.settings.get(MODULE_ID, SETTING_UNSEEN_DIMMING);
-    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.2;
-  } catch {
-    return 0.2;
-  }
+  return Math.min(1, Math.max(0, number(SETTING_UNSEEN_DIMMING, 0.2)));
 }
 
 /**
@@ -173,7 +171,7 @@ export function unseenDimming() {
  * right now. Flattening the two would lose real information.
  *
  * A targeted substitution rather than a copy of the whole program — the opposite of
- * {@link applyFilterPatch}'s choice — because `fragmentShader` is a method here rather than a static
+ * {@link applyFilterPatch}'s choice — because `_createFragmentShader` is a method here rather than a static
  * template. Copying it would mean reproducing both option branches and re-deriving them on every
  * Foundry release, while substituting into its output inherits whatever core does. The match is
  * checked and reported, so a version bump moving the literal shows up in {@link status} rather than
@@ -188,14 +186,43 @@ export function applyFowPatch() {
   CONFIG.Canvas.visibilityFilter = class extends Base {
     static [FOW_MARK] = true;
 
-    static defaultUniforms = { ...Base.defaultUniforms, pf1ExploredAlpha: 0.2 };
+    /**
+     * A getter, as core's is: core returns fresh objects (a matrix) for each filter.
+     *
+     * Textures default to `null`, as core's own `visionTexture` does, and `apply` fills them every
+     * frame. Not `PIXI.Texture.EMPTY`: the masking filter's `create` spreads the defaults into the
+     * update and merges it back over them, and v14's `mergeObject` recurses into any class instance
+     * found on both sides, so a texture there is walked into and the effects group fails to draw.
+     */
+    static get defaultUniforms() {
+      return {
+        ...super.defaultUniforms,
+        pf1ExploredAlpha: 0.2,
+        pf1HasObstructed: false,
+        pf1ObstructedMemory: 0.5,
+        pf1HasFeather: false,
+        pf1FeatherTexture: null,
+        pf1ObstructedTexture: null,
+        pf1Grey: 0,
+        pf1GreyLevels: [2 / 3, 1],
+        pf1GreyFlat: 0,
+        pf1LevelTexture: null,
+      };
+    }
 
     /** Whether the substitution took, for {@link status}. */
     static pf1Matched = null;
 
+    /** Whether §4.3.5's obstructed-memory substitution took, for {@link status}. */
+    static pf1ObstructedMatched = null;
+
+    /** Whether §4.3.5's edge-fade substitution took, for {@link status}. */
+    static pf1FeatherMatched = null;
+
+
     /** @override */
-    static fragmentShader(options = {}) {
-      const source = super.fragmentShader(options);
+    static _createFragmentShader(options = {}) {
+      const source = super._createFragmentShader(options);
       // The persistent-vision variant has no explored branch, so a miss there is correct rather
       // than a breakage — only report one when the branch is present.
       const expected = source.includes("exploredColor");
@@ -204,19 +231,95 @@ export function applyFowPatch() {
         .replace("uniform vec3 unexploredColor;", "uniform vec3 unexploredColor;\n    uniform float pf1ExploredAlpha;");
 
       const took = patched !== source;
+
+      // §4.3.5: obstructed ground keeps core's explored fog, thinned by the memory setting, so it is
+      // lighter than ordinary fog but never brighter than the ground seen directly. An untinted map
+      // laid over it instead (the first build) outshone Dark ground at night. `v` is core's vision
+      // sample, declared earlier in the same branch.
+      const anchor = "vec3(1.0)), pf1ExploredAlpha);";
+      const withObstructed = (took && patched.includes(anchor))
+        ? patched
+          .replace(anchor, `${anchor}
+      if ( pf1HasObstructed ) {
+        float pf1Obstructed = texture2D(pf1ObstructedTexture, vMaskTextureCoord).r * (1.0 - v);
+        explored.a *= 1.0 - (pf1ObstructedMemory * pf1Obstructed);
+        // The overlay is drawn after §6.2.11's greyscale, so over obstructed ground, and the edge
+        // fade's rim beside it, it is greyed here by the same ramp.
+        if ( pf1Grey > 0.0 ) {
+          float pf1Region = texture2D(pf1ObstructedTexture, vMaskTextureCoord).g;
+          if ( pf1HasFeather ) {
+            pf1Region = max(pf1Region, clamp(texture2D(pf1FeatherTexture, vMaskTextureCoord).r * 2.0, 0.0, 1.0));
+          }
+          float pf1Level = texture2D(pf1LevelTexture, vMaskTextureCoord).r;
+          float pf1Ramp = clamp((pf1Level - pf1GreyLevels.x) / (pf1GreyLevels.y - pf1GreyLevels.x), 0.0, 1.0);
+          float pf1Luma = dot(explored.rgb, vec3(0.2126, 0.7152, 0.0722));
+          explored.rgb = mix(explored.rgb, vec3(pf1Luma), mix(pf1Ramp, 1.0, pf1GreyFlat) * pf1Grey * pf1Region);
+        }
+      }`)
+          .replace("uniform float pf1ExploredAlpha;", `uniform float pf1ExploredAlpha;
+    uniform bool pf1HasObstructed;
+    uniform float pf1ObstructedMemory;
+    uniform sampler2D pf1ObstructedTexture;
+    uniform bool pf1HasFeather;
+    uniform sampler2D pf1FeatherTexture;
+    uniform float pf1Grey;
+    uniform vec2 pf1GreyLevels;
+    uniform float pf1GreyFlat;
+    uniform sampler2D pf1LevelTexture;`)
+        : patched;
+
+      // §4.3.5's edge fade: on seen ground (`v`), core draws nothing; draw the explored overlay on the
+      // rim, twice the feather's red, at the strength the umbra had at the boundary (its lightness is
+      // the feather's green), fading out from it. Weighted by `v` times the rim, not `v` alone: off the rim
+      // the mix must leave core's overlay be. Weighted by `v` alone it squared core's `1 − v` on every
+      // partly seen fragment (a vision edge, ground a fog region dims) whenever any umbra was on screen,
+      // thinning the fog there (found in play 2026-12-05).
+      const fadeAnchor = "gl_FragColor = mix(fow, vec4(0.0), v);";
+      const withFeather = (withObstructed !== patched) && withObstructed.includes(fadeAnchor)
+        ? withObstructed.replace(fadeAnchor, `${fadeAnchor}
+      if ( pf1HasFeather ) {
+        vec4 pf1Feather = texture2D(pf1FeatherTexture, vMaskTextureCoord);
+        float pf1Edge = clamp(pf1Feather.r * 2.0, 0.0, 1.0);
+        float pf1RimAlpha = pf1ExploredAlpha * (1.0 - (pf1ObstructedMemory * pf1Feather.g));
+        gl_FragColor = mix(gl_FragColor, vec4(explored.rgb, pf1RimAlpha), v * pf1Edge);
+      }`)
+        : withObstructed;
+
       if (expected && !took) {
         console.error(
           `${MODULE_ID} | fog dimming: core's VisibilityFilter no longer matches — leaving it alone.`
         );
       }
       if (expected) CONFIG.Canvas.visibilityFilter.pf1Matched = took;
-      return took ? patched : source;
+      // The persistent-vision variant has no explored branch, so nothing to match there.
+      if (expected && !options.persistentVision) {
+        CONFIG.Canvas.visibilityFilter.pf1ObstructedMatched = withObstructed !== patched;
+        CONFIG.Canvas.visibilityFilter.pf1FeatherMatched = withFeather !== withObstructed;
+        if (withObstructed === patched) {
+          console.error(`${MODULE_ID} | obstructed ground: the fog memory substitution did not match – leaving it out.`);
+        }
+      }
+      return took ? withFeather : source;
     }
 
     /** @override */
     apply(filterManager, input, output, clear, currentState) {
       // Live, so the setting is a slider rather than a redraw.
       if ("pf1ExploredAlpha" in this.uniforms) this.uniforms.pf1ExploredAlpha = unseenDimming();
+      if ("pf1HasObstructed" in this.uniforms) {
+        const texture = obstructed.activeTexture();
+        this.uniforms.pf1HasObstructed = !!texture;
+        this.uniforms.pf1ObstructedTexture = texture ?? PIXI.Texture.EMPTY;
+        this.uniforms.pf1ObstructedMemory = obstructed.memory();
+        const { strength, colour, dark, flat } = greyInputs();
+        this.uniforms.pf1Grey = (texture && obstructed.lightShows()) ? strength : 0;
+        this.uniforms.pf1GreyLevels = [colour, dark];
+        this.uniforms.pf1GreyFlat = flat;
+        this.uniforms.pf1LevelTexture = canvas.effects?.illumination?.renderTexture ?? PIXI.Texture.EMPTY;
+        const feather = obstructed.featherTexture();
+        this.uniforms.pf1HasFeather = !!feather;
+        this.uniforms.pf1FeatherTexture = feather ?? PIXI.Texture.EMPTY;
+      }
       super.apply(filterManager, input, output, clear, currentState);
     }
   };
@@ -336,11 +439,7 @@ const FILTER_MARK = "pf1LightingFogFilter";
 let filterPatched = false;
 
 export function fogIgnoresModel() {
-  try {
-    return game.settings.get(MODULE_ID, SETTING_FOG_IGNORES_MODEL) === true;
-  } catch {
-    return true;
-  }
+  return flag(SETTING_FOG_IGNORES_MODEL, true);
 }
 
 /**
@@ -365,7 +464,17 @@ export function applyFilterPatch() {
   CONFIG.Canvas.visualEffectsMaskingFilter = class extends Base {
     static [FILTER_MARK] = true;
 
-    static defaultUniforms = { ...Base.defaultUniforms, pf1SceneDarkness: 0 };
+    static get defaultUniforms() {
+      return {
+        ...super.defaultUniforms,
+        pf1SceneDarkness: 0,
+        pf1HasObstructed: false,
+        // `null`, filled by `apply`: see the note on the darkness mask's defaults above.
+        pf1ObstructedTexture: null,
+        pf1HasFeather: false,
+        pf1FeatherTexture: null,
+      };
+    }
 
     static fragmentHeader = `
     varying vec2 vTextureCoord;
@@ -383,10 +492,39 @@ export function applyFilterPatch() {
     uniform bool enableVisionMasking;
     uniform int mode;
     uniform float pf1SceneDarkness;
+    uniform bool pf1HasObstructed;
+    uniform sampler2D pf1ObstructedTexture;
+    uniform bool pf1HasFeather;
+    uniform sampler2D pf1FeatherTexture;
     vec4 baseColor;
     vec4 finalColor;
     ${this.CONSTANTS}
     ${this.PERCEIVED_BRIGHTNESS}
+
+    // §4.3.5's edge fade. \`pf1Vision\` is the vision mask with a rim beside obstructed ground taken
+    // out of it, so the replacement reaches past the umbra's edge and fades; \`pf1Seen\` is the mask as
+    // core has it, and \`pf1RimLight\` the umbra's lightness at the boundary. Set by \`pf1ReadVision\`.
+    float pf1Vision;
+    float pf1Seen;
+    float pf1RimLight;
+    float pf1Edge;
+    float pf1Band;
+
+    void pf1ReadVision() {
+      pf1Seen = texture2D(visionTexture, vMaskTextureCoord).r;
+      pf1Vision = pf1Seen;
+      pf1RimLight = 0.0;
+      pf1Edge = 0.0;
+      pf1Band = 0.0;
+      if ( pf1HasFeather ) {
+        vec4 feather = texture2D(pf1FeatherTexture, vMaskTextureCoord);
+        pf1Edge = clamp(feather.r * 2.0, 0.0, 1.0);
+        pf1Vision = pf1Seen * (1.0 - pf1Edge);
+        pf1RimLight = feather.g;
+        // 1 on the boundary (the blurred region at 0.5), 0 deep inside and past the blur's reach.
+        pf1Band = 1.0 - abs((2.0 * feather.r) - 1.0);
+      }
+    }
 
     vec4 getReplacementColor() {
       if ( mode == 0 ) return vec4(0.0);
@@ -398,12 +536,50 @@ export function applyFilterPatch() {
       float darknessLevel = pf1SceneDarkness >= 0.0
         ? pf1SceneDarkness
         : texture2D(darknessLevelTexture, vMaskTextureCoord).r;
+      // §4.3.5's obstructed ground shows its light by being drawn partly seen (\`fragmentCore\`), not by
+      // a level here: the same replacement as all unseen ground.
       return vec4(mix(ambientDaylight, ambientDarkness, darknessLevel), 1.0);
+    }
+    `;
+
+    // Copied from core (`effects-masking.mjs` `fragmentCore`) with the vision sample replaced by
+    // §4.3.5's softened one, for the header's reason: a copy breaks loudly on a version bump.
+    static fragmentCore = `
+    // Get the base color from the filter sampler
+    finalColor = texture2D(uSampler, vTextureCoord);
+
+    // Handling vision masking
+    if ( enableVisionMasking ) {
+      pf1ReadVision();
+      float pf1Weight = pf1Vision;
+      // §4.3.5 "Drawn partly seen": obstructed ground is mixed toward its own lit pixels by its
+      // lightness, the recipe seen ground under a fog region gets from its vision value. Lightness
+      // already carries the depth fade and the fog, so where depth reaches 0 it equals the vision of
+      // the ground beside it and the two meet without a seam. The mask's lightness is grown over core's
+      // blur ramp, so the larger of the two fills it. About the boundary, the feather's eased weight.
+      if ( pf1HasObstructed ) {
+        pf1Weight = max(texture2D(pf1ObstructedTexture, vMaskTextureCoord).r, pf1Seen);
+        if ( pf1HasFeather ) pf1Weight = mix(pf1Weight, pf1RimLight, pf1Band);
+      }
+      finalColor = mix( getReplacementColor(),
+                        finalColor,
+                        pf1Weight);
     }
     `;
 
     /** @override */
     apply(filterManager, input, output, clear, currentState) {
+      // §4.3.5: the illumination and coloration layers draw obstructed ground partly seen, and only
+      // while the model is kept out of fog everywhere else.
+      const { ILLUMINATION, COLORATION } = this.constructor.FILTER_MODES;
+      const lit = (this.uniforms.mode === ILLUMINATION) || (this.uniforms.mode === COLORATION);
+      const mask = (lit && fogIgnoresModel() && obstructed.lightShows()) ? obstructed.activeTexture() : null;
+      this.uniforms.pf1HasObstructed = !!mask;
+      this.uniforms.pf1ObstructedTexture = mask ?? PIXI.Texture.EMPTY;
+      // Every mode fades: lighting, light color, and the darkness layer all step at the same edge.
+      const feather = obstructed.featherTexture();
+      this.uniforms.pf1HasFeather = !!feather;
+      this.uniforms.pf1FeatherTexture = feather ?? PIXI.Texture.EMPTY;
       if (this.uniforms.mode === this.constructor.FILTER_MODES.ILLUMINATION) {
         // Read live, per frame. Foundry animates darkness transitions without firing a document
         // update, so a value cached at filter creation is correct only until someone drags the
@@ -482,6 +658,11 @@ export function status() {
     fowPatched: CONFIG.Canvas?.visibilityFilter?.[FOW_MARK] === true,
     fowMatched: CONFIG.Canvas?.visibilityFilter?.pf1Matched ?? null,
     fowAlpha: canvas?.visibility?.filter?.uniforms?.pf1ExploredAlpha ?? null,
+    // §4.3.5. `obstructedMatched: false` means the fog memory substitution found nothing.
+    obstructedMatched: CONFIG.Canvas?.visibilityFilter?.pf1ObstructedMatched ?? null,
+    obstructedActive: !!obstructed.activeTexture(),
+    featherMatched: CONFIG.Canvas?.visibilityFilter?.pf1FeatherMatched ?? null,
+    featherActive: !!obstructed.featherTexture(),
   };
   console.error(`${MODULE_ID} | vision masking`, report);
   return report;

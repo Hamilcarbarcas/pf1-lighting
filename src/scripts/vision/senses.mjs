@@ -132,49 +132,102 @@ export function applyPatch() {
   Object.defineProperty(proto, PATCHED, { value: true, enumerable: false });
 
   proto._syncSenses = function pf1LightingSyncSenses() {
-    const senses = this.actor?.system?.traits?.senses;
-    const blindsight = senses?.bs?.total ?? 0;
-    if (!isEnabled() || blindsight <= 0) return original.call(this);
-
-    // Darkvision at least as wide makes the correction a no-op — it is already the `blackAndWhite`
-    // maximum and already the `basicSight` range, so hiding blindsight would change nothing. Worth
-    // a branch rather than a second pass: `_syncSenses` runs on every `prepareBaseData`, and this
-    // is also the structural reason a creature with both senses is unaffected by any of this.
-    if ((senses.dv?.total ?? 0) >= blindsight) return original.call(this);
-
-    // Identity, not content: PF1 assigns a fresh `this.detectionModes = []` as its first act after
-    // the three early returns (`token.mjs:179-183`). A different array proves it got that far,
-    // which is a behavioural test rather than three copies of its preconditions that could drift.
-    const before = this.detectionModes;
-
-    const restore = senses.bs.total;
-    try {
-      senses.bs.total = 0;
-      original.call(this);
-    } finally {
-      senses.bs.total = restore;
-    }
-
-    if (this.detectionModes === before || !Array.isArray(this.detectionModes)) return;
-    // Present already means the field could not be hidden — a derived model that refused the
-    // assignment — and PF1 ran unmodified. Its own mode is there and the sight fields are the old
-    // behaviour, which is the correct thing to degrade to.
-    if (this.detectionModes.some((m) => m.id === "blindSight")) return;
-
-    let range;
-    try {
-      range = pf1.utils.convertDistance(blindsight)[0];
-    } catch {
-      return;
-    }
-
-    this.detectionModes.push({ id: "blindSight", enabled: true, range });
-
-    // Guarded because an absent comparator is worse than no sort: `Array#sort` with `undefined`
-    // orders by string, which would put the modes in an order PF1 never produces.
-    const sorter = this.constructor._sortDetectionModes;
-    if (typeof sorter === "function") this.detectionModes.sort(sorter);
+    syncSenses.call(this, original);
+    keyDetectionModes(this);
   };
+}
+
+/**
+ * Key PF1's detection modes by id, the shape core reads. LT-9 in the v14 migration plan.
+ *
+ * @remarks
+ * PF1 v12.0 writes `detectionModes` as an array of `{id, enabled, range}` (`documents/token.mjs:164`),
+ * but core v14 reads an object keyed by id (`common/documents/token.mjs:102`, `groups/visibility.mjs:873-891`).
+ * With an array, core's `_prepareDetectionModes` adds `basicSight` and `lightPerception` as properties
+ * of the array, so plain sight works, while `Object.entries` finds only `"0"`, `"1"`... and see
+ * invisibility, tremorsense, blindsense, blindsight, lifesense and thoughtsense detect nothing.
+ *
+ * Every token, not only the ones the blindsight correction touches. Already an object (PF1 fixed, or
+ * a token with custom vision rules) is left alone.
+ *
+ * PF1 can list see invisibility twice: its own sense, unlimited (also sees invisible things in light
+ * beyond its range), and true seeing's, `limited` to its range. The union of the two is one entry with
+ * the wider range that is unlimited if either is.
+ *
+ * @param {TokenDocument} doc
+ */
+function keyDetectionModes(doc) {
+  const list = doc.detectionModes;
+  if (!Array.isArray(list)) return;
+  const keyed = {};
+  for (const { id, ...mode } of list) {
+    if (!id) continue;
+    const prior = keyed[id];
+    if (!prior) {
+      keyed[id] = mode;
+      continue;
+    }
+    const merged = {
+      ...prior,
+      enabled: (prior.enabled !== false) || (mode.enabled !== false),
+      range: Math.max(prior.range ?? 0, mode.range ?? 0),
+    };
+    if (prior.limited && mode.limited) merged.limited = true;
+    else delete merged.limited;
+    keyed[id] = merged;
+  }
+  doc.detectionModes = keyed;
+}
+
+/**
+ * PF1's `_syncSenses`, with blindsight kept out of darkvision. Called with the document as `this`.
+ *
+ * @this {TokenDocument}
+ * @param {Function} original - PF1's method
+ */
+function syncSenses(original) {
+  const senses = this.actor?.system?.traits?.senses;
+  const blindsight = senses?.bs?.total ?? 0;
+  if (!isEnabled() || blindsight <= 0) return original.call(this);
+
+  // Darkvision at least as wide makes the correction a no-op — it is already the `blackAndWhite`
+  // maximum and already the `basicSight` range, so hiding blindsight would change nothing. Worth
+  // a branch rather than a second pass: `_syncSenses` runs on every `prepareBaseData`, and this
+  // is also the structural reason a creature with both senses is unaffected by any of this.
+  if ((senses.dv?.total ?? 0) >= blindsight) return original.call(this);
+
+  // Identity, not content: PF1 assigns a fresh `this.detectionModes = []` as its first act after
+  // the three early returns (`token.mjs:179-183`). A different array proves it got that far,
+  // which is a behavioural test rather than three copies of its preconditions that could drift.
+  const before = this.detectionModes;
+
+  const restore = senses.bs.total;
+  try {
+    senses.bs.total = 0;
+    original.call(this);
+  } finally {
+    senses.bs.total = restore;
+  }
+
+  if (this.detectionModes === before || !Array.isArray(this.detectionModes)) return;
+  // Present already means the field could not be hidden — a derived model that refused the
+  // assignment — and PF1 ran unmodified. Its own mode is there and the sight fields are the old
+  // behaviour, which is the correct thing to degrade to.
+  if (this.detectionModes.some((m) => m.id === "blindSight")) return;
+
+  let range;
+  try {
+    range = pf1.utils.convertDistance(blindsight)[0];
+  } catch {
+    return;
+  }
+
+  this.detectionModes.push({ id: "blindSight", enabled: true, range });
+
+  // Guarded because an absent comparator is worse than no sort: `Array#sort` with `undefined`
+  // orders by string, which would put the modes in an order PF1 never produces.
+  const sorter = this.constructor._sortDetectionModes;
+  if (typeof sorter === "function") this.detectionModes.sort(sorter);
 }
 
 /** Is the patch installed and switched on? Read by `probe.vision()`. */

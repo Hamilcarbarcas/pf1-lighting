@@ -28,7 +28,7 @@
  */
 
 import { VISION_RANK } from "../constants.mjs";
-import { isNativeSuppressionDisabled } from "../suppression.mjs";
+import { isNativeSuppressionDisabled, withoutDarknessBlindness } from "../suppression.mjs";
 import {
   darkvisionSees,
   isPerceptionEnabled,
@@ -181,14 +181,15 @@ const SeeInvisibilityMixin = (Base) =>
  * inside the bubble swept through them. Making them bidirectional, required for §4.3's 360° umbra,
  * removes the accident and breaks the inside case too.
  *
- * The same line is why blinding leaks: `_testLOS` checks `visionSource.blinded.darkness` against the
- * source type, always `"sight"`, so a creature blinded by supernatural darkness loses its blindsight
- * along with its eyes.
+ * Blinding leaks the same way: `_canDetect` fails every mode with walls whose source is blinded by
+ * darkness (`detection-mode.mjs:106-109` on v14), so a creature blinded by supernatural darkness
+ * loses its blindsight along with its eyes. `_canDetect` runs core's check with that one flag
+ * masked.
  *
- * The fix is a per-point collision test at piercing rank, replacing the shared polygon. No extra
- * sweep — `testCollision` is per test point and detection already works per point. Walls still
- * block, sitting at `-Infinity` where no rank clears them; darkness edges do not, every one ranking
- * below `PIERCING`.
+ * The LOS fix is a per-point collision test at piercing rank, replacing the shared polygon, through
+ * core's `_testCollision`, which also handles levels and surfaces. No extra sweep — it is per test
+ * point and detection already works per point. Walls still block, sitting at `-Infinity` where no
+ * rank clears them; darkness edges do not, every one ranking below `PIERCING`.
  *
  * Only modes with `walls: true` need this. `feelTremor`, `senseInvisibility` and `senseAll` set
  * `walls: false` and never reach the shared polygon.
@@ -198,21 +199,21 @@ const NonSightMixin = (Base) =>
     static [PATCH_MARK] = true;
 
     /** @override */
+    _canDetect(visionSource, target, level) {
+      if (!isPerceptionEnabled() || !this.walls) return super._canDetect(visionSource, target, level);
+      return withoutDarknessBlindness(() => super._canDetect(visionSource, target, level));
+    }
+
+    /** @override */
     _testLOS(visionSource, mode, target, test) {
       if (!isPerceptionEnabled() || !this.walls) {
         return super._testLOS(visionSource, mode, target, test);
       }
-      return !CONFIG.Canvas.polygonBackends.sight.testCollision(
-        visionSource.origin,
-        test.point,
-        {
-          type: "sight",
-          mode: "any",
-          source: visionSource,
-          useThreshold: true,
-          priority: VISION_RANK.PIERCING,
-        }
-      );
+      return !this.constructor._testCollision(visionSource, test, {
+        type: "sight",
+        useThreshold: true,
+        priority: VISION_RANK.PIERCING,
+      });
     }
   };
 
@@ -244,9 +245,9 @@ const SightlessMixin = (Base) =>
     static [PATCH_MARK] = true;
 
     /** @override */
-    _canDetect(visionSource, target) {
+    _canDetect(visionSource, target, level) {
       if (sourceIsSightless(visionSource)) return false;
-      return super._canDetect(visionSource, target);
+      return super._canDetect(visionSource, target, level);
     }
   };
 

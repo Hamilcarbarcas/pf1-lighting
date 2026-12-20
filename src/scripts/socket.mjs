@@ -5,7 +5,7 @@
  *
  * ## Why one writer
  *
- * `pf1ToggleActorBuff` is fired from `_onUpdate` and `_onDelete`, so it runs on every connected
+ * `pf1.item.toggle` is fired from `_onUpdate` and `_onDelete`, so it runs on every connected
  * client. Left alone, a five-player table would issue five identical writes against one document and
  * the record array would lose whichever landed second — `reference_hook_flag_lost_update`'s failure,
  * exactly. A player can legitimately write their own token's flags (a `TokenDocument`'s ownership is

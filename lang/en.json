@@ -31,6 +31,17 @@
         "Name": "GM sees token vision",
         "Hint": "When enabled, selecting a token as GM shows you what that token perceives. Can also be toggled from the token controls button."
       },
+      "gmMultiSelectVision": {
+        "Name": "GM vision with several tokens selected",
+        "Hint": "What you see as GM with two or more sighted tokens selected. Full GM vision is by far the fastest, since no token's view has to be worked out.",
+        "GodsEye": "Full GM vision",
+        "First": "The first selected token's vision",
+        "All": "All selected tokens' vision combined"
+      },
+      "movementPerceptionStep": {
+        "Name": "Vision update interval while moving",
+        "Hint": "How often, in milliseconds, a moving token's vision and light update, at most. The token itself still moves at full frame rate, and other tokens check whether they can be seen in turn. If updates are slow on a busy scene they space out on their own. Higher is smoother, with the edge of vision and light trailing a little further behind. 0 updates every frame and checks every token, as Foundry does by default."
+      },
       "readoutEnabled": {
         "Name": "Show light level",
         "Hint": "Displays the light level under the cursor or of a hovered token as a tooltip beside the pointer."
@@ -42,6 +53,10 @@
       "readoutDetail": {
         "Name": "Light level details",
         "Hint": "Includes explanations to the light level tooltip when multiple sources affects the value. I.e. 'reduced from normal', 'darkness cancelled by daylight'. GM only."
+      },
+      "emitterPip": {
+        "Name": "Show light badge on tokens",
+        "Hint": "Marks a token carrying a light or darkness effect with a small badge on its right edge."
       },
       "fuelConsumption": {
         "Name": "Fuel use",
@@ -100,6 +115,10 @@
         "Tier": {
           "Label": "Light level",
           "Hint": "The ambient level within the region. Light sources, darkness sources, and light spill are all unaffected by this level."
+        },
+        "Spills": {
+          "Label": "Openings",
+          "Hint": "Let light spill across this region's outline wherever no wall blocks it. Cut a hole for a skylight. Walls still block."
         }
       }
     },
@@ -119,6 +138,14 @@
       "UnseenDimming": {
         "Label": "Unseen ground dimming",
         "Hint": "How far explored ground outside your current vision is darkened."
+      },
+      "ObstructedEdgeFade": {
+        "Label": "Obstructed ground edge fade",
+        "Hint": "How far, in grid squares, ground hidden only by something low fades into the ground beside it that is in view. 0 leaves only Foundry's own soft edge."
+      },
+      "ObstructedMemory": {
+        "Label": "Obstructed ground memory",
+        "Hint": "How close explored ground hidden only by something low, such as a short wall, comes to looking seen. 0 is ordinary fog, 1 is as bright as seen ground, never brighter. Unexplored ground stays black."
       },
       "DarkSightBrightness": {
         "Label": "See-in-darkness brightness",
@@ -250,7 +277,8 @@
       "NothingPainted": "PF1 Lighting | nothing painted yet - the renderer may be off.",
       "NoUmbra": "PF1 Lighting | No umbra - needs perception on, an observer without see-in-darkness, and a magical (level >= 1) darkness source.",
       "SceneDarknessLocked": "PF1 Lighting: darkness is locked on {scene}, so its light level cannot be changed.",
-      "ScenesLocked": "PF1 Lighting: {count} scene(s) have darkness locked and were left unchanged."
+      "ScenesLocked": "PF1 Lighting: {count} scene(s) have darkness locked and were left unchanged.",
+      "SharedFog": "{scene} uses shared fog of war, which pf1-lighting does not support: areas hidden from one token by darkness can still show as explored for every player."
     },
     "Hud": {
       "Tooltip": "Light source",
@@ -311,7 +339,11 @@
       "ActiveHint": "While this buff is active, its actor's tokens emit light or darkness as configured. Emissions only take effect when enabled.",
       "LitHint": "Offers this item in the token light picker. This overrides whatever the light source table says about an item of this name.",
       "Preset": "Light preset",
-      "PresetHint": "The lighting preset this gives off. Edit the presets themselves under Configure Settings.",
+      "PresetHint": "The lighting preset this gives off, or Custom for a light configured on this item alone. The edit button opens the light configuration, filled in from the selected preset, and saving it selects Custom. Edit the presets themselves under Configure Settings.",
+      "Customize": "Configure a custom light for this item",
+      "CustomUnset": "No custom light configured yet. This item gives off nothing until one is saved.",
+      "EditTitle": "Custom Light: {name}",
+      "SaveLight": "Save Light",
       "Fuel": "Fuel",
       "FuelNone": "Burns indefinitely",
       "FuelHours": "Hours",
@@ -328,6 +360,46 @@
     "Senses": {
       "Sightless": "Sightless",
       "SightlessOverrides": "No visual senses: {senses} ignored."
+    },
+    "RollBonuses": {
+      "LightLevel": {
+        "Label": "Light Level",
+        "Tooltip": "Applies while the light a token stands in is at, above, or below a chosen level. A token's light is its brightest square. Self is the actor's token; Target is every current target.",
+        "SubjectLabel": "Whose light",
+        "SubjectTooltip": "Self or Target: either one matches. Self and Target: both must match. With several targets, every target must match.",
+        "Subject": {
+          "self": "Self",
+          "target": "Target",
+          "either": "Self or Target",
+          "both": "Self and Target"
+        },
+        "ComparisonLabel": "Compared",
+        "ComparisonTooltip": "At matches the chosen level only. Above and Below exclude it.",
+        "Comparison": {
+          "at": "At",
+          "above": "Above",
+          "below": "Below"
+        },
+        "TierLabel": "Level",
+        "TierTooltip": "The light level compared against, as shown by the light level tooltip.",
+        "Fluent": {
+          "at": "Light at {subject}: {tier}",
+          "above": "Light at {subject}: above {tier}",
+          "below": "Light at {subject}: below {tier}"
+        }
+      }
+    },
+    "TileLight": {
+      "Tab": "Light",
+      "Light": "Light",
+      "None": "None",
+      "Hint": "Offered as As configured at the top of the tile HUD's light button. Setting it here does not light the tile. The edit button opens the light configuration, filled in from the selected preset, and saving it selects Custom.",
+      "Customize": "Configure a custom light for this tile",
+      "CustomUnset": "No custom light configured yet. As configured gives off nothing until one is saved.",
+      "EditTitle": "Custom Light: Tile",
+      "Tile": "Tile",
+      "CustomLabel": "Custom light",
+      "AsConfigured": "As configured"
     }
   }
 }

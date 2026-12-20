@@ -1,4 +1,5 @@
 import { TIER } from "./model/tiers.mjs";
+import { edgeBounds } from "./heights.mjs";
 
 export const MODULE_ID = "pf1-lighting";
 
@@ -60,6 +61,30 @@ export const RENDER_SHAPE = "pf1LightingRenderShape";
 
 /** The clip polygon the renderer assigned to a source, if any. */
 export const CLIP = "pf1LightingClip";
+
+/**
+ * Holes in a source's clip, and in the shape it is drawn with: rings inside it that it must not
+ * draw. DESIGN.md §6.2.1, "Holes instead of cuts" (2026-12-06).
+ *
+ * A source shape is one ring, so a cell with a hole in it (a tent, or a darkness, wholly inside a
+ * light) used to be cut into hole-free pieces, one source each, and the cut showed as a line across
+ * the light. The holes ride beside the ring instead: `clip.mjs` meshes them and draws them into the
+ * visibility mask, and `pool.fill` takes them for a clone.
+ */
+export const CLIP_HOLES = "pf1LightingClipHoles";
+export const RENDER_HOLES = "pf1LightingRenderHoles";
+
+/**
+ * What darkness took from a light, `{rings, outline}` from `field.compute`: the ground its coloration
+ * fades into past the cut. See `render/cut-feather.mjs`.
+ */
+export const CLIP_BITE = "pf1LightingClipBite";
+
+/**
+ * On a drawn darkness source, the polygons of the other drawn darkness pieces: its violet fades at
+ * its edge except where one of them carries on. Absent, its mesh is core's.
+ */
+export const DARK_FADE = "pf1LightingDarkFade";
 
 /**
  * A per-source Foundry lighting level, overriding the class default.
@@ -134,6 +159,9 @@ export const DARK_ANIMATION = "pf1LightingDarkAnimation";
  */
 export const HIDDEN = "pf1LightingHidden";
 
+/** Marks this module's meshes in the darkness containers, which only look like region meshes. §9.14. */
+export const MODEL_MESH = "pf1LightingModelMesh";
+
 /**
  * Force hard edges on a source whose cell was split into several rings.
  *
@@ -172,10 +200,42 @@ export const HARD_EDGES = "pf1LightingHardEdges";
  * predicate has no way to express, and reading it as open would let daylight through two walls.
  */
 export function passesLight(edge) {
-  const light = edge?.light ?? CONST.WALL_SENSE_TYPES.NONE;
-  if (light === CONST.WALL_SENSE_TYPES.NONE) return true;
-  if (light < CONST.WALL_SENSE_TYPES.PROXIMITY) return false;
+  const light = edge?.light ?? CONST.EDGE_SENSE_TYPES.NONE;
+  if (light === CONST.EDGE_SENSE_TYPES.NONE) return true;
+  if (light < CONST.EDGE_SENSE_TYPES.PROXIMITY) return false;
   return Number(edge?.threshold?.light) > 0;
+}
+
+/**
+ * Is this edge a side of a raised surface rather than a wall? DESIGN.md §3.4.4.
+ *
+ * @remarks
+ * pf1-cover-and-sight's *Solid* tiles put a ring of light-blocking `wall` edges around a tile's art,
+ * from the floor up to its elevation, owned by a stand-in object that carries the `tile`. Spill is
+ * planar ambient (§3.6), so to it that ring reads as a sealed room the size of a table, and the
+ * tabletop never gets the room's spill. Spill steps over these edges and paints the top like the
+ * floor around it. Core lights and vision still read them through the height filter as before.
+ *
+ * Duck-typed on the owner's `tile`, the shape that module documents for its stand-in, so this
+ * module takes no dependency on it. A real Wall placeable has no `tile`.
+ */
+export const isRaisedSurfaceSide = (edge) => Boolean(edge?.object?.tile);
+
+/** A raised surface's top in scene units: the stand-in's stored top, else the tile's elevation. */
+function raisedSurfaceTop(edge) {
+  const top = edgeBounds(edge).top;
+  if (Number.isFinite(top)) return top;
+  const elevation = edge.object.tile?.document?.elevation;
+  return elevation === null || elevation === undefined ? NaN : Number(elevation);
+}
+
+/**
+ * Does spill step over this edge? Only a raised surface's side, and only when its top is at or below
+ * `cap`, the highest surface the spill can reach. §3.4.4. An unreadable top steps over.
+ */
+export function spillStepsOver(edge, cap = Infinity) {
+  if (!isRaisedSurfaceSide(edge)) return false;
+  return !(raisedSurfaceTop(edge) > cap);
 }
 
 /**
@@ -241,7 +301,7 @@ export const VISION_RANK = Object.freeze({
  * Show or hide a registered setting's row after the fact.
  *
  * @remarks
- * For client-scoped settings that are still not everyone's business. Foundry hides world-scoped
+ * For client- and user-scoped settings that are still not everyone's business. Foundry hides world-scoped
  * settings from non-GM clients on its own (`applications/settings/config.mjs:67`), which is right
  * when the value belongs to the world and wrong for a GM-only per-client preference — *GM sees
  * through the selected token* must stay client-scoped so two GMs can disagree, while still not

@@ -29,6 +29,7 @@
 
 import { MODULE_ID } from "../constants.mjs";
 import { flag } from "../settings-cache.mjs";
+import { isGmObserverMode, multiSelectGodsEye } from "./observer.mjs";
 import { isSightless } from "./sightless.mjs";
 
 export const SETTING_LLV_GUARD = "guardNegativeLowLight";
@@ -190,10 +191,149 @@ function refresh() {
   canvas.perception.update({ initializeLighting: true, refreshLighting: true, refreshVision: true });
 }
 
+/**
+ * Is anyone looking? DESIGN.md §4.4e.
+ *
+ * @remarks
+ * Low-light vision is a property of an eye, and with no observer there is no eye. PF1's `getRadius`
+ * asks only which tokens are selected, so a selected low-light token doubled every light on a scene
+ * with token vision off, and on a GM's god's-eye view with observer mode off (§5.1) — both of which
+ * show the scene for no one.
+ *
+ * `isGmObserverMode`, not the settings cache: the toggle's `onChange` runs before
+ * `clientSettingChanged` invalidates the cache (`client-settings.mjs:320-321`), so a cached read
+ * during {@link resync} answers with the value being replaced. A client read is a storage lookup,
+ * not the world-settings scan the cache exists for.
+ */
+function hasObserver() {
+  if (canvas?.scene?.tokenVision === false) return false;
+  if (game.user?.isGM && !isGmObserverMode()) return false;
+  // §9.14: several selected tokens read as god's eye.
+  if (multiSelectGodsEye()) return false;
+  return true;
+}
+
+/**
+ * Re-size every light for a change {@link hasObserver} turns on.
+ *
+ * @remarks
+ * Neither change goes through `controlToken`, so nothing else re-asks `getRadius`: core's
+ * `initializeLightSources` re-initializes each source from its cached data
+ * (`canvas/groups/effects.mjs:172-175`), and the radii stay at the last observer's multiplier.
+ */
+export function resync() {
+  if (!canvas?.ready) return;
+  invalidate();
+  appliedKey = multiplierKey();
+  painted = isActive();
+  pf1.canvas.lowLightVision.reinitLightSources();
+  refresh();
+}
+
 /** The answer as of the last repaint, so {@link registerHooks} can tell a change from a no-op. */
 let painted = null;
 
+/* -------------------------------------------- */
+/*  Light radii current before fog commits      */
+/* -------------------------------------------- */
+
+/** Set by `controlToken`; consumed by the next visibility refresh. */
+let selectionChanged = false;
+
+/** The multiplier the scene's lights were last initialized under, as `"dim|bright"`. */
+let appliedKey = null;
+
+/** PF1's current multiplier for this client, as a comparable key. Null if it cannot be asked. */
+function multiplierKey() {
+  const getRadius = CONFIG.AmbientLight?.objectClass?.prototype?.getRadius;
+  if (typeof getRadius !== "function") return null;
+  try {
+    const { dim, bright } = getRadius.call(PROBE_STUB, 1, 1) ?? {};
+    return `${dim}|${bright}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Skip PF1's re-init of every light when the low-light multiplier did not move. §9.14.
+ *
+ * PF1 requests it on every select and release, through its `pf1` global, and each one re-sweeps every
+ * light on the scene.
+ *
+ * PF1 v12 also asks for `initializeLighting` on every `controlToken` (`canvas/low-light-vision.mjs:151-158`),
+ * a second full re-sweep per selection that this gate never sees. Its listener has no name or id, so
+ * it is found by its body and removed; the gated re-init above, and {@link patchVisibility}, already
+ * re-size the lights whenever the multiplier moves.
+ */
+export function gatePf1Reinit() {
+  const lowLight = globalThis.pf1?.canvas?.lowLightVision;
+  if (!lowLight?.reinitLightSources) return;
+  for (const entry of [...(Hooks.events.controlToken ?? [])]) {
+    const body = String(entry.fn);
+    if ((body.length < 300) && body.includes("canvas.perception.update") && body.includes("initializeLighting")) {
+      Hooks.off("controlToken", entry.id);
+      pf1ControlListenerRemoved = true;
+    }
+  }
+  lowLight.debouncedLightSourceReInit = foundry.utils.debounce(() => {
+    if (!canvas?.ready) return;
+    const key = multiplierKey();
+    if ((key !== null) && (key === appliedKey)) return;
+    appliedKey = key;
+    lowLight.reinitLightSources();
+  }, 100);
+}
+
+/** Whether PF1's per-selection `initializeLighting` listener was found and removed. */
+let pf1ControlListenerRemoved = false;
+
+let visibilityPatched = false;
+
+/**
+ * Bring low-light light radii up to date before a visibility refresh. DESIGN.md §4.4d.
+ *
+ * @remarks
+ * PF1 re-sizes lights for a selection change on a debounce (`TokenPF#_onControl`/`_onRelease`), while
+ * the vision sources change at once. Deselecting a low-light token with vision sharing on handed the
+ * whole shared party its doubled lights for that interval, and fog committed it. Only on a selection
+ * change, and only when the multiplier moved, so the cost is one re-init PF1 was about to do anyway.
+ */
+export function patchVisibility() {
+  if (visibilityPatched) return;
+  const proto = foundry.canvas.groups?.CanvasVisibility?.prototype;
+  if (!proto?.refreshVisibility) return;
+  visibilityPatched = true;
+
+  const original = proto.refreshVisibility;
+  proto.refreshVisibility = function pf1LightingLowLightRefreshVisibility(...args) {
+    if (selectionChanged) {
+      selectionChanged = false;
+      try {
+        const key = multiplierKey();
+        if (key !== null && key !== appliedKey) {
+          appliedKey = key;
+          pf1.canvas.lowLightVision.reinitLightSources();
+        }
+      } catch (error) {
+        console.error(`${MODULE_ID} | low-light radius sync failed`, error);
+      }
+    }
+    return original.apply(this, args);
+  };
+}
+
 export function registerHooks() {
+  Hooks.on("controlToken", () => {
+    selectionChanged = true;
+    // The §4.4c memo can predate the change within this frame, and the refresh repaints from it.
+    invalidate();
+  });
+  Hooks.on("canvasReady", () => {
+    selectionChanged = false;
+    appliedKey = multiplierKey();
+  });
+
   // Selection is half of PF1's rule, so controlling a token can change the answer with nothing else
   // on the scene moving. PF1 answers the same event with `debouncedLightSourceReInit`, which
   // reinitialises every light and so restales the field on its own — but only on a scene that *has*
@@ -215,6 +355,11 @@ export function registerHooks() {
     invalidate();
     painted = isActive();
   });
+
+  // After core's own `_onUpdate` has rebuilt the vision sources (`documents/scene.mjs:599-603`).
+  Hooks.on("updateScene", (scene, changed) => {
+    if (scene === canvas?.scene && "tokenVision" in changed) resync();
+  });
 }
 
 /**
@@ -229,14 +374,12 @@ export function status() {
     enabled: flag(SETTING_LLV_AMBIENT, true),
     // PF1's own answer, uncached, so a stale memo cannot be what is being reported.
     active: probe(),
+    // §4.4e: false means token vision is off or a GM is in god's eye, and the multiplier is 1.
+    hasObserver: hasObserver(),
     // The three globals `getRadius` decides on, spelled out: a `false` here is the reason.
-    systemVision: (() => {
-      try {
-        return game.settings.get("pf1", "systemVision");
-      } catch {
-        return null;
-      }
-    })(),
+    systemVision: globalThis.pf1?.settings?.vision ?? null,
+    // PF1 v12's per-selection re-init of every light; true means it was taken out. See `gatePf1Reinit`.
+    pf1ControlListenerRemoved,
     requiresSelection: (() => {
       try {
         return game.user.isGM || game.settings.get("pf1", "lowLightVisionMode") === true;
@@ -304,6 +447,8 @@ export function applyMixin() {
       /** @override */
       getRadius(dim, bright) {
         if (isGuardEnabled() && isNegative(this)) return { dim, bright };
+        // §4.4e. Also answers the §4.4c probe, so the ambient lift goes off with the radii.
+        if (!hasObserver()) return { dim, bright };
 
         const result = super.getRadius(dim, bright);
 

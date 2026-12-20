@@ -17,6 +17,7 @@ import {
   isSynthetic,
 } from "../constants.mjs";
 import { containsPoint } from "../geometry.mjs";
+import { groundElevation } from "../render/darkness-shaders.mjs";
 import { evaluate, evaluate as modelEvaluate } from "../model/evaluate.mjs";
 import * as field from "../model/field.mjs";
 import { TIER_NAME } from "../model/tiers.mjs";
@@ -273,13 +274,7 @@ export function stack() {
     activeModules: {
       limits: game.modules.get("limits")?.active ?? false,
       // Guarded: a diagnostic should not throw on a non-PF1 world.
-      pf1SystemVision: (() => {
-        try {
-          return game.settings.get("pf1", "systemVision");
-        } catch {
-          return "n/a";
-        }
-      })(),
+      pf1SystemVision: globalThis.pf1?.settings?.vision ?? "n/a",
     },
     liveSources: {
       light: canvas.effects?.lightSources?.size ?? 0,
@@ -411,9 +406,9 @@ export function vision() {
     // `basicSight` carrying the blindsight range is the inflation at `token.mjs:213`, and a
     // `blindSight` entry must always be present beside it.
     visionMode: v.visionMode?.id ?? null,
-    detectionModes: (v.object?.document?.detectionModes ?? [])
-      .filter((m) => m.enabled)
-      .map((m) => `${m.id}:${m.range}`),
+    detectionModes: Object.entries(v.object?.document?.detectionModes ?? {})
+      .filter(([, m]) => m.enabled)
+      .map(([id, m]) => `${id}:${m.range}`),
     radius: v.data?.radius,
     lightRadius: v.data?.lightRadius,
     // Above every darkness source's priority means this observer sweeps through sight-blocking edges
@@ -456,7 +451,7 @@ export function perception(observerToken) {
     return [];
   }
 
-  const modes = token.document.detectionModes.filter((m) => m.enabled);
+  const modes = Object.entries(token.document.detectionModes ?? {}).filter(([, m]) => m.enabled);
 
   const report = canvas.tokens.placeables
     .filter((t) => t !== token)
@@ -467,12 +462,13 @@ export function perception(observerToken) {
       // Ask each mode the same question Foundry asks it, one at a time, so a target invisible
       // overall still says which senses declined it and why.
       const byMode = {};
-      for (const mode of modes) {
-        const dm = CONFIG.Canvas.detectionModes[mode.id];
+      const level = canvas.scene.levels.get(target.document.level) ?? canvas.level;
+      for (const [id, mode] of modes) {
+        const dm = CONFIG.Canvas.detectionModes[id];
         if (!dm) continue;
-        byMode[mode.id] = dm.testVisibility(source, mode, {
+        byMode[id] = dm.testVisibility(source, mode, {
           object: target,
-          tests: [{ point, los: new Map() }],
+          tests: [{ point, los: new Map(), level }],
         });
       }
 
@@ -657,7 +653,7 @@ export function paintersAt(x, y) {
   // §7.0 — since the texture took over, what paints here is no longer only a question about
   // sources. A point with an empty `painting` list can still be correctly lit, or correctly dim,
   // purely from the background: these two lines say which.
-  const darknessLevel = canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: 0 });
+  const darknessLevel = canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: groundElevation() });
   const band = canvas.environment?.globalLightSource?.data?.darkness ?? null;
 
   const report = {
@@ -756,7 +752,7 @@ export function reveals(x, y) {
         // `seenTier` and the same `darknessLevel` mean the model is right and the paint collapsed
         // them — which the current table does on purpose, Dark and Supernatural Dark sharing 1.0.
         // Different levels mean the paint is fine and the difference is downstream of it.
-        darknessLevel: canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: 0 }),
+        darknessLevel: canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: groundElevation() }),
         sceneDarkness: canvas.environment?.darknessLevel ?? null,
 
         // --- How it will be coloured ---

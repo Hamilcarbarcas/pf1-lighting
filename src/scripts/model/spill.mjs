@@ -31,6 +31,18 @@
  * What this file still owns is which edges are windows and how bright they are
  * ({@link apertureInfo}); the geometry lives next door.
  *
+ * **Skylights — §3.4.3, 2026-09-15.** A window is not the only kind of opening, and the second kind
+ * needed no new geometry. {@link apertureInfo} was always asking "brighter ambient one side, darker
+ * the other, nothing opaque between", and a wall edge was only ever one way to be offered that
+ * question; {@link regionApertures} offers it the outline of any region whose GM ticked *Openings*.
+ * Cut a hole in a darkened room's region and the hole's ring is the one stretch of that outline with
+ * no wall under it, so the sky reaches the floor there and falls off into the room from its edge.
+ *
+ * A hole is the right primitive rather than a lit patch drawn inside the room, and the reason is
+ * time of day: a hole is simply ground the room's clamp does not cover, so `ambientTierAt` reads the
+ * sky's own tier there and a skylight goes dark at dusk without anyone editing it. An `AT_LEAST`
+ * region would have to be re-authored every time the sun moved.
+ *
  * Walls that pass light never block anything. `geodesic.blockingLinks` cuts a cell-to-cell link only
  * where `constants.passesLight` is false, the same predicate {@link isAperture} reads to find a
  * window in the first place and `render/wall-mask.mjs` reads to protect the blur. So a second
@@ -45,7 +57,8 @@
  * called last for exactly this reason.
  */
 
-import { MODULE_ID, passesLight } from "../constants.mjs";
+import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
+import { edgeBounds } from "../heights.mjs";
 import {
   CLIPPER_SCALE,
   containsPoint,
@@ -53,7 +66,7 @@ import {
   toClipperPath,
   union,
 } from "../geometry.mjs";
-import { TIER, TIER_NAME, resolveTier, tierFromDarkness } from "./tiers.mjs";
+import { TIER, TIER_NAME, resolveTier, tierCeiling, tierFromDarkness } from "./tiers.mjs";
 import { contest } from "./contest.mjs";
 import {
   ambientTier as sceneAmbientTier,
@@ -244,8 +257,9 @@ const reject = (why) => {
  * @param {Point} a
  * @param {Point} b
  * @param {Edge} self The aperture under test, which cannot occlude itself
+ * @param {number} [surfaceCap] Raised surfaces no higher than this do not occlude (§3.4.4)
  */
-function blockedBetween(a, b, self) {
+function blockedBetween(a, b, self, surfaceCap = Infinity) {
   const collection = canvas?.edges;
   if (typeof collection?.getEdges !== "function") return false;
 
@@ -256,6 +270,8 @@ function blockedBetween(a, b, self) {
   for (const edge of collection.getEdges(bounds, { includeOuterBounds: false })) {
     if (edge === self || !edge.a || !edge.b) continue;
     if (passesLight(edge)) continue;
+    // §3.4.4: a table against the window does not shut it; a roof does.
+    if (spillStepsOver(edge, surfaceCap)) continue;
     if (edge.direction && edge.orientPoint(a) === edge.direction) continue;
     if (foundry.utils.lineSegmentIntersects(a, b, edge.a, edge.b)) return true;
   }
@@ -289,20 +305,43 @@ const roomTier = (point, base) => areas.ambientTierAt(point, base, { derived: fa
  * lower, with `floor`, eligibility and daylight cancellation honoured by the code that already owns
  * those rules.
  */
-function spillTierAt(point) {
+function spillTierAt(point, sceneTier) {
+  // The global entry's own tier comes from `registry.ambientTier`, which folds derived areas — spill's
+  // bands from the last rebuild. Read raw, a stale Bright band over this probe kept the window
+  // spilling Bright after the scene dropped, and bands spilling into bands held it there. So the
+  // tier is replaced with the room reading, derived areas excluded, the same as `roomTier`.
+  const tier = roomTier(point, sceneTier);
+
   // Flattened exactly as `evaluate()` flattens it, for the reason its comment gives: the contest
   // reads config fields off the emitter itself, so an entry handed over unflattened arrives with no
   // `kind`, no `level` and no `cancelsDarkness`, and every rule that tests one silently takes its
   // default branch.
   const ambientOnly = emittersAt(point)
     .filter(({ entry }) => entry?.isGlobal)
-    .map(({ entry, ...rest }) => ({ ...entry, entry, ...rest }));
+    .map(({ entry, ...rest }) => ({ ...entry, entry, ...rest, tier, B: tierCeiling(tier) }));
 
   if (!ambientOnly.length) return null;
   const { B, applied, winner } = contest(ambientOnly, suppressorsAt(point));
   return resolveTier(B, { suppressed: applied, floor: winner?.floor });
 }
 
+
+/** Top of the wall an opening is cut in; unbounded without heights. §3.4.4. */
+function openingTop(edge) {
+  return edgeBounds(edge).top;
+}
+
+/** Lowest finite top among the room's regions; a `null` top is unbounded. §3.4.4. */
+function roomTop(enclosing) {
+  let top = Infinity;
+  for (const area of enclosing) {
+    const raw = area.region?.elevation?.top;
+    if (raw === null || raw === undefined) continue;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value < top) top = value;
+  }
+  return top;
+}
 
 /* -------------------------------------------- */
 /*  One window                                  */
@@ -320,13 +359,38 @@ function spillTierAt(point) {
  * disagree about which walls are windows or how bright a window is, and the probe judging the new
  * geometry judges it against the real answer rather than a copy of it.
  *
- * @param {Edge} edge
+ * Takes a **candidate** rather than an `Edge` since §3.4.3. A candidate is `{a, b, edge}`, where
+ * `edge` is the wall this came from or `null` for a segment of a region outline. Everything below
+ * the first two lines reads only `a` and `b`, which is why a skylight needed no new geometry: the
+ * question "is this a boundary with brighter ambient on one side, darker on the other, and nothing
+ * opaque between" was always the whole of eligibility, and a wall edge was only ever one way to ask
+ * it.
+ *
+ * `edge: null` is not a weaker case. It means there is no aperture to exclude from
+ * {@link blockedBetween}, so **every** wall between the probes counts — which is exactly the
+ * guarantee a region outline needs, since a region has no reason to be drawn anywhere near a wall
+ * and a wall lying across it must stop the spill dead.
+ *
+ * @param {{a: Point, b: Point, edge: Edge|null}|Edge} candidate
  * @param {number} sceneTier
- * @returns {object|null} `null` where the edge is not a window, or has nothing to spill
+ * @returns {object|null} `null` where the candidate is not a window, or has nothing to spill
  */
-export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
-  if (!isAperture(edge)) return null;
-  const f = frame(edge);
+export function apertureInfo(candidate, sceneTier = sceneAmbientTier()) {
+  // An `Edge` passed directly is still accepted — `game.pf1Lighting.spill` probes hand one over,
+  // and the wall path below reads more honestly for it. Detected on the presence of the key rather
+  // than its value: a region candidate carries `edge: null`, which is a wall it does not have, and
+  // `?.edge` cannot tell that from a wall nobody supplied.
+  const wrapped = candidate !== null && typeof candidate === "object" && "edge" in candidate;
+  const edge = wrapped ? candidate.edge : candidate;
+  const segment = wrapped ? { a: candidate.a, b: candidate.b } : candidate;
+
+  // Only a wall has to prove it passes light. A region outline is not a thing light crosses; it is
+  // a line on the ground, and what stands on it is `blockedBetween`'s question below.
+  if (edge && !isAperture(edge)) return null;
+  // `frame` reads `.b.x` off its argument, so a malformed candidate throws rather than returning
+  // null. Cheap to answer here, and this is an exported probe entry point.
+  if (!segment?.a || !segment?.b) return null;
+  const f = frame(segment);
   if (!f) return null;
 
   const probe = (canvas?.dimensions?.size ?? 100) * PROBE_SQUARES;
@@ -340,6 +404,17 @@ export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
   // nothing to spill, and this also turns the whole feature off at nightfall — once the sky is
   // darker than the room, no window on the scene qualifies.
   if (tierPlus === tierMinus) return reject("sameAmbient");
+
+  // Inward points at the darker side; the brighter side is where the light comes from.
+  const inwardSign = tierPlus < tierMinus ? 1 : -1;
+  const n = { x: f.n.x * inwardSign, y: f.n.y * inwardSign };
+  const inside = inwardSign > 0 ? plus : minus;
+  const outside = inwardSign > 0 ? minus : plus;
+  const interiorTier = Math.min(tierPlus, tierMinus);
+
+  // The regions that make this room an interior. Clipping to them stops the spill leaking back out
+  // of its own window, and is the only non-wall trim in the construction.
+  const enclosing = areas.areas().filter((area) => !area.derived && areas.covers(area, inside));
 
   // The ambients must be separated by this edge, not merely differ across it (2026-08-28: exterior
   // walls of an interior space intersecting a wall outside caused light to leak in, and moving those
@@ -356,16 +431,12 @@ export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
   // The honest test is neither the border nor the differential alone: can light actually get from
   // one sample to the other? The aperture is excluded by name, so the answer is about what stands
   // behind it: a real window sees nothing between its probes; a wall behind a wall sees the wall.
-  if (blockedBetween(plus, minus, edge)) return reject("occluded");
+  //
+  // §3.4.4: the highest raised surface this opening lights, the lower of its wall's top and the room's.
+  const surfaceCap = Math.min(openingTop(edge), roomTop(enclosing));
+  if (blockedBetween(plus, minus, edge, surfaceCap)) return reject("occluded");
 
-  // Inward points at the darker side; the brighter side is where the light comes from.
-  const inwardSign = tierPlus < tierMinus ? 1 : -1;
-  const n = { x: f.n.x * inwardSign, y: f.n.y * inwardSign };
-  const inside = inwardSign > 0 ? plus : minus;
-  const outside = inwardSign > 0 ? minus : plus;
-  const interiorTier = Math.min(tierPlus, tierMinus);
-
-  const spillTier = spillTierAt(outside);
+  const spillTier = spillTierAt(outside, sceneTier);
   if (spillTier === null) return reject("noAmbientEmitter");
 
   // §3.4's guard, and the same comparison as eligibility. A Bright scene clamped to Dim indoors with
@@ -378,9 +449,6 @@ export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
   const floor = Math.max(interiorTier + 1, TIER.DIM);
   if (spillTier < floor) return reject("belowDim");
 
-  // The regions that make this room an interior. Clipping to them stops the spill leaking back out
-  // of its own window, and is the only non-wall trim in the construction.
-  const enclosing = areas.areas().filter((area) => !area.derived && areas.covers(area, inside));
   if (!enclosing.length) return reject("noEnclosingRegion");
   const regionPaths = union(enclosing.flatMap((area) => areas.pathsFor(area, SCALE)));
   if (!regionPaths.length) return reject("emptyRegion");
@@ -391,6 +459,14 @@ export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
 
   return {
     edge,
+    // The seeded segment, carried explicitly since §3.4.3. `spillFor` used to reach through to
+    // `info.edge.a`, which a region outline has no `edge` to offer — and a wall's own endpoints are
+    // these anyway, so nothing about the window path changes.
+    a: segment.a,
+    b: segment.b,
+    // What produced this opening, for `stats()`. The rejection tally says why candidates failed;
+    // this is the other half — of the ones that passed, which were windows and which were outlines.
+    kind: edge ? "wall" : "region",
     frame: f,
     normal: n,
     inside,
@@ -398,10 +474,102 @@ export function apertureInfo(edge, sceneTier = sceneAmbientTier()) {
     interiorTier,
     spillTier,
     floor,
+    surfaceCap,
     regionIds,
     regionPaths,
     regionPolygons: fromClipperPaths(regionPaths, SCALE),
   };
+}
+
+/* -------------------------------------------- */
+/*  Candidates                                  */
+/* -------------------------------------------- */
+
+/**
+ * How finely a region outline is chopped before probing, in grid squares.
+ *
+ * @remarks
+ * A wall is judged by one probe at its midpoint, which is honest because a wall is uniform along its
+ * length — it either passes light or it does not. A region outline is not: one side of a room's ring
+ * can be solid masonry and the next a gap, and a single midpoint probe would answer for both.
+ *
+ * So the outline is cut into segments about a square long and each is judged on its own. One square
+ * is the scale walls are drawn at, and it costs one quadtree query per segment — paid only by
+ * regions whose GM ticked the box, and only when {@link rebuild}'s signature has actually moved.
+ *
+ * Not smaller: {@link PROBE_SQUARES} samples half a square either side, so segments much shorter
+ * than this have overlapping probes and answer the same question repeatedly.
+ */
+const SEGMENT_SQUARES = 1;
+
+/**
+ * Aperture candidates from region outlines — DESIGN.md §3.4.3, the skylight.
+ *
+ * @remarks
+ * The whole of the feature on the model side, and it adds no geometry: {@link apertureInfo} already
+ * asked the right question and had only ever been offered walls to ask it about.
+ *
+ * **Outer rings and holes alike.** Which of them is an opening is not a property of the winding, and
+ * deciding by winding would be wrong in both directions: a hole cut where a wall runs is not an
+ * opening, and a gap left in a room's wall line is one. `blockedBetween` is the arbiter, with no
+ * aperture to exclude — a region outline has no wall of its own — so **every** wall standing on a
+ * segment stops it. That is §3.4.2 unchanged, and it is what makes "a wall still blocks spill,
+ * ticked or not" true by construction rather than by a second test agreeing with the first.
+ *
+ * The ordinary case is therefore that a room region ticked *Openings* produces nothing at all: its
+ * outline is drawn along its walls, every segment is occluded, and the count lands in
+ * `stats().rejected.occluded`. Cut a hole in the ceiling and that hole's ring is the one place with
+ * no wall under it, so it — and only it — seeds.
+ *
+ * Only non-derived areas are walked. A derived area is spill's own output from last rebuild, and
+ * offering it back would be the self-feeding failure `roomTier` exists to prevent, one level up.
+ */
+function regionApertures(sceneTier) {
+  const out = [];
+  let candidates = 0;
+
+  const step = (canvas?.dimensions?.size ?? 100) * SEGMENT_SQUARES;
+  if (!(step > 0)) return { apertures: out, candidates };
+
+  for (const area of areas.areas()) {
+    if (area.derived || !area.spills) continue;
+
+    for (const ring of areas.ringsOf(area)) {
+      const pts = ring.points;
+      for (let i = 0; i < pts.length; i += 2) {
+        const j = (i + 2) % pts.length;
+        const ax = pts[i];
+        const ay = pts[i + 1];
+        const bx = pts[j];
+        const by = pts[j + 1];
+
+        // Chopped so a long side is judged piece by piece rather than at its midpoint alone. A ring
+        // edge shorter than one segment yields exactly one, which is the common case: Foundry
+        // tessellates ellipses and rounded rectangles finely enough that most edges are already
+        // below this length.
+        const length = Math.hypot(bx - ax, by - ay);
+        if (!(length > 1)) continue;
+        const pieces = Math.max(1, Math.ceil(length / step));
+
+        for (let k = 0; k < pieces; k++) {
+          const t0 = k / pieces;
+          const t1 = (k + 1) / pieces;
+          candidates++;
+          const info = apertureInfo(
+            {
+              a: { x: ax + (bx - ax) * t0, y: ay + (by - ay) * t0 },
+              b: { x: ax + (bx - ax) * t1, y: ay + (by - ay) * t1 },
+              edge: null,
+            },
+            sceneTier
+          );
+          if (info) out.push(info);
+        }
+      }
+    }
+  }
+
+  return { apertures: out, candidates };
 }
 
 /* -------------------------------------------- */
@@ -449,26 +617,39 @@ function roomsOf(sceneTier) {
   const rooms = new Map();
   let candidates = 0;
 
+  const admit = (info) => {
+    // The enclosing region set, order-independent, so two windows in one room always hash alike.
+    const key = info.regionIds.join("|");
+    let room = rooms.get(key);
+    if (!room) {
+      room = { key, apertures: [], regionPolygons: info.regionPolygons, floor: info.floor, surfaceCap: -Infinity };
+      rooms.set(key, room);
+    }
+    room.apertures.push(info);
+    // §3.4.4: one march per room, so a surface any of its openings reaches is stepped over.
+    if (info.surfaceCap > room.surfaceCap) room.surfaceCap = info.surfaceCap;
+    // A room is only as bright as its darkest reading lets the ladder run — see §3.4's floor.
+    if (info.floor > room.floor) room.floor = info.floor;
+  };
+
   for (const edge of canvas.edges.values()) {
     if (!isAperture(edge)) continue;
     candidates++;
 
     const info = apertureInfo(edge, sceneTier);
-    if (!info) continue;
-
-    // The enclosing region set, order-independent, so two windows in one room always hash alike.
-    const key = info.regionIds.join("|");
-    let room = rooms.get(key);
-    if (!room) {
-      room = { key, apertures: [], regionPolygons: info.regionPolygons, floor: info.floor };
-      rooms.set(key, room);
-    }
-    room.apertures.push(info);
-    // A room is only as bright as its darkest reading lets the ladder run — see §3.4's floor.
-    if (info.floor > room.floor) room.floor = info.floor;
+    if (info) admit(info);
   }
 
-  return { rooms: [...rooms.values()], candidates };
+  // §3.4.3 — the same grouping, from the other candidate source. Deliberately folded into the same
+  // rooms rather than marched separately: a room with a window *and* a skylight is one distance
+  // field with two seed sets, which is §3.4.1's whole argument for one march per room. Two fields
+  // would land on separately-snapped lattices and disagree along the boundary where they meet,
+  // which is the sliver failure that rewrite exists to end.
+  const fromRegions = regionApertures(sceneTier);
+  candidates += fromRegions.candidates;
+  for (const info of fromRegions.apertures) admit(info);
+
+  return { rooms: [...rooms.values()], candidates, regionCandidates: fromRegions.candidates };
 }
 
 /**
@@ -508,16 +689,20 @@ function spillFor(room) {
   };
 
   const seedGroups = room.apertures.map((info) => ({
-    a: info.edge.a,
-    b: info.edge.b,
+    a: info.a,
+    b: info.b,
     normal: info.normal,
     offset: offsetFor(info.spillTier) * feetToPixels,
+    // How far in `apertureInfo` probed and found the room: the deepest a seed may be pushed to land
+    // inside the region when the opening stands outside its outline (`geodesic.seedAperture`).
+    depth: Math.hypot(info.inside.x - info.frame.mid.x, info.inside.y - info.frame.mid.y),
   }));
 
   const fill = geodesic.fillRoom({
     seedGroups,
     steps,
     region: room.regionPolygons,
+    surfaceCap: room.surfaceCap,
   });
   if (!fill?.dist) return { areas: [], fill };
 
@@ -549,6 +734,24 @@ function spillFor(room) {
 /*  Rebuild                                     */
 /* -------------------------------------------- */
 
+/** Are two band lists the same: ids, modes, tiers, and Clipper paths point for point? */
+function sameAreas(a, b) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if ((x.id !== y.id) || (x.mode !== y.mode) || (x.tier !== y.tier) || (x.paths.length !== y.paths.length)) return false;
+    for (let j = 0; j < x.paths.length; j++) {
+      const p = x.paths[j];
+      const q = y.paths[j];
+      if (p.length !== q.length) return false;
+      for (let k = 0; k < p.length; k++) if ((p[k].X !== q[k].X) || (p[k].Y !== q[k].Y)) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Mark the bands stale. `geometry` also bumps {@link geometryEpoch}.
  *
@@ -573,6 +776,11 @@ export function invalidate({ geometry = false } = {}) {
  * Ends by invalidating `areas`, which is what actually publishes the result: `areas()` caches
  * its folded list, and `field()` keys its own signature on `areas.version()`. Without it the new
  * bands sit in this module and nothing on the map or in the model ever reads them.
+ *
+ * Publishes only a result that differs (DESIGN.md §9.12). The signature below keys on the registry's
+ * version, which moves on every light re-initialisation, so an unchanged scene re-ran this and
+ * republished identical bands: a new `areas` version (a field recompute) and, through `schedule`, a
+ * whole-canvas lighting and vision refresh, per re-init.
  */
 export function rebuild() {
   const t0 = performance.now();
@@ -583,10 +791,12 @@ export function rebuild() {
   let cells = 0;
 
   const publish = (stats) => {
-    cache = next;
     dirty = false;
-    generation++;
-    areas.invalidate();
+    if (!sameAreas(cache, next)) {
+      cache = next;
+      generation++;
+      areas.invalidate();
+    }
     return (lastStats = stats);
   };
 
@@ -613,10 +823,12 @@ export function rebuild() {
   const found = roomsOf(sceneTier);
   candidates = found.candidates;
 
+  let skylights = 0;
   for (const room of found.rooms) {
     const { areas: produced, fill } = spillFor(room);
     if (!produced.length) continue;
     windows += room.apertures.length;
+    skylights += room.apertures.filter((info) => info.kind === "region").length;
     marched++;
     cells += fill?.visited ?? 0;
     next.push(...produced);
@@ -625,7 +837,15 @@ export function rebuild() {
   return publish({
     enabled: true,
     candidates,
+    // §3.4.3. `regionCandidates: 0` means no region on the scene has *Openings* ticked, which is the
+    // first thing to check when a skylight does nothing — it separates "the flag is off" from "the
+    // flag is on and every segment was rejected", and those need opposite responses.
+    regionCandidates: found.regionCandidates,
     windows,
+    // Of those windows, how many came from a region outline rather than a wall. A cut hole that
+    // produced nothing leaves this at 0 with `rejected.occluded` high, meaning a wall is standing
+    // on the ring — the expected reading for a hole drawn over the wall line rather than inside it.
+    skylights,
     // One march covers every window of a room, so `rooms` below `windows` is the ordinary state and
     // the point of §3.4.1's grouping — not a sign anything was skipped.
     rooms: marched,

@@ -24,9 +24,12 @@
 import { MODULE_ID, setSettingVisibility } from "../constants.mjs";
 import { t } from "../i18n.mjs";
 import { evaluate } from "../model/evaluate.mjs";
+import { majorityIndex, majorityPoints } from "../sample.mjs";
 import { TIER, tierLabel } from "../model/tiers.mjs";
 import { viewerTier } from "../vision/perception.mjs";
 import { PAINTED_HOOK, unseenAt } from "../render/paint.mjs";
+import { roofAt } from "../render/roofs.mjs";
+import { groundElevation } from "../render/darkness-shaders.mjs";
 
 export const SETTING_ENABLED = "readoutEnabled";
 export const SETTING_DETAIL = "readoutDetail";
@@ -99,7 +102,7 @@ const gmOnly = () => {
  */
 const available = () => game.user?.isGM === true || !gmOnly();
 
-/** The client's own preference, whatever the GM has allowed. What the keybinding toggles. */
+/** The user's own preference, whatever the GM has allowed. What the keybinding toggles. */
 const showing = () => {
   try {
     return game.settings.get(MODULE_ID, SETTING_ENABLED) === true;
@@ -108,8 +111,34 @@ const showing = () => {
   }
 };
 
+/**
+ * Holds taken through the API ({@link hold}): while any is held the chip shows whatever the user's
+ * own preference, which is left as it was. Never stored, so a reload or a crash cannot leave it on.
+ */
+let holds = 0;
+
 /** Should the chip be on screen right now? */
-const enabled = () => available() && showing();
+const enabled = () => available() && (holds > 0 || showing());
+
+/**
+ * Shows the readout until the returned function is called (DESIGN.md §11.9): astora-mod's teleport
+ * crosshair holds it while a shadow teleport is picked. The GM-only switch still applies. Releasing
+ * twice is harmless.
+ *
+ * @returns {() => void} Release.
+ */
+export function hold() {
+  holds += 1;
+  resync();
+  schedule();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    holds = Math.max(0, holds - 1);
+    schedule();
+  };
+}
 
 /* -------------------------------------------- */
 /*  Token names                                 */
@@ -182,44 +211,19 @@ const detailed = () => {
 /* -------------------------------------------- */
 
 /**
- * Light level for a token, sampled across its footprint.
- *
- * @remarks
- * A large token does not occupy a point, and sampling only the centre gives the wrong answer for
- * anything bigger than 1×1 straddling a light's edge — so the centre plus four quarter-offset
- * points, keeping the brightest.
- *
- * Brightest rather than average or darkest because the question this readout usually serves is
- * whether something can be seen: being lit anywhere is what matters, and it is the conservative
- * answer for the creature trying to hide.
+ * Light level for a token: the `"majority"` sample (§11.3.1), the highest level more than half of
+ * its sample points reach, so the readout agrees with the API, attacks, and stealth.
  */
 function evaluateToken(token) {
-  const centre = token.center;
   const elevation = token.document.elevation ?? 0;
-  const dx = (token.document.width * canvas.grid.size) / 4;
-  const dy = (token.document.height * canvas.grid.size) / 4;
-
-  const points = [
-    centre,
-    { x: centre.x - dx, y: centre.y - dy },
-    { x: centre.x + dx, y: centre.y - dy },
-    { x: centre.x - dx, y: centre.y + dy },
-    { x: centre.x + dx, y: centre.y + dy },
-  ];
-
-  let best = null;
-  let at = centre;
-  for (const point of points) {
-    const result = evaluate({ x: point.x, y: point.y, elevation });
-    if (!best || result.B > best.B) {
-      best = result;
-      at = point;
-    }
-    if (best.tier === TIER.BRIGHT) break; // nothing can beat it
-  }
-  // The winning sample is carried out, so the umbra clamp applies at the place the brightness was
-  // measured rather than at the centre.
-  return { ...best, point: { x: at.x, y: at.y, elevation } };
+  const points = majorityPoints(token);
+  if (!points.length) points.push({ x: token.center.x, y: token.center.y, elevation });
+  const results = points
+    .map((point) => ({ result: evaluate({ x: point.x, y: point.y, elevation }), point }))
+    .sort((a, b) => b.result.B - a.result.B);
+  const { result, point } = results[majorityIndex(results.length)];
+  // The chosen sample is carried out, so the umbra clamp applies where the level was measured.
+  return { ...result, point: { x: point.x, y: point.y, elevation } };
 }
 
 /* -------------------------------------------- */
@@ -308,6 +312,9 @@ function update() {
 
   let result;
   let label = null;
+  // Elevation of a roof drawn over the cursor, or null. A hovered token is under any roof, never on
+  // it, so only the cursor path asks.
+  let roof = null;
   if (hovered) {
     result = evaluateToken(hovered);
     label = tokenLabel(hovered);
@@ -317,7 +324,12 @@ function update() {
       element.style.display = "none";
       return;
     }
-    result = { ...evaluate({ x: point.x, y: point.y, elevation: 0 }), point: { ...point, elevation: 0 } };
+    // §6.2.12. The screen shows the roof's light there, not the room's, and so must the chip.
+    roof = roofAt(point);
+    result = {
+      ...evaluate({ x: point.x, y: point.y, elevation: groundElevation() }, { roof }),
+      point: { ...point, elevation: roof ?? 0 },
+    };
   }
 
   // The readout is a view, so it reports what the view sees. `evaluate()` is god's eye with no
@@ -327,7 +339,9 @@ function update() {
   //
   // `null` means god's eye, where there is no observer and so no clamp, and the raw tier is then the
   // right answer rather than a fallback.
-  const seen = viewerTier(result.point);
+  //
+  // Neither clamp reaches a roof: both are painted at ground and fail its depth test (§6.2.12).
+  const seen = roof === null ? viewerTier(result.point) : null;
   const clamped = seen !== null && seen < result.tier ? seen : null;
 
   // The second half of the same argument, and the term the umbra clamp does not cover: a wall.
@@ -335,7 +349,15 @@ function update() {
   // viewer simply cannot see was reported at whatever the model says is there while the screen drew
   // it dark. Applied as a floor rather than an assignment, for the reason `applyShadows` skips cells
   // already below a clamp: a supernatural darkness behind a wall is not made brighter by the wall.
-  const unseen = unseenAt(result.point);
+  //
+  // Not for a token this user can see, though. A token seen over a wall (astora-mod's sight over walls)
+  // stands on ground the viewer cannot see, so the floor would call it Dark whatever light it stands
+  // in; the token itself is what is seen, and its light is the answer (reported 2026-10-08).
+  //
+  // A roof is unseen the same way, out of every view and not revealed (§4.3.3), which the screen
+  // draws as fog whatever light falls on it. Only the withheld term is skipped there, being ground.
+  const tokenSeen = !!hovered && hovered.visible && !hovered.document.hidden;
+  const unseen = !tokenSeen && unseenAt(result.point, { surface: roof !== null });
   const tierShown = unseen
     ? Math.min(clamped ?? result.tier, TIER.DARK)
     : (clamped ?? result.tier);
@@ -393,10 +415,10 @@ export function registerSettings() {
   game.settings.register(MODULE_ID, SETTING_ENABLED, {
     name: "PF1LIGHTING.Setting.readoutEnabled.Name",
     hint: "PF1LIGHTING.Setting.readoutEnabled.Hint",
-    scope: "client",
+    scope: "user",
     config: true,
     type: Boolean,
-    // Off for everyone, GM included (2026-08-29). A per-client preference with a keybinding, so the
+    // Off for everyone, GM included (2026-08-29). A per-user preference with a keybinding, so the
     // cost of it being off is one keypress and the cost of it being on is a chip following the
     // cursor of somebody who never asked for one.
     default: false,
@@ -466,7 +488,7 @@ export function registerKeybindings() {
  * Take the readout's own row away from a user who cannot have the readout.
  *
  * @remarks
- * `SETTING_ENABLED` is client-scoped, being a personal preference, so Foundry's own rule about
+ * `SETTING_ENABLED` is user-scoped, being a personal preference, so Foundry's own rule about
  * hiding world settings from players does not reach it and a player under the GM-only switch was
  * left with a control that did nothing (2026-08-26). Re-run whenever the GM's switch changes rather
  * than only at `ready`, since it can change while a player is looking at it.

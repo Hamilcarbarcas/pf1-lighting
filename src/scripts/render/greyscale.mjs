@@ -81,7 +81,9 @@
  */
 
 import { MODULE_ID } from "../constants.mjs";
+import { flag, number } from "../settings-cache.mjs";
 import { TIER, darknessTable } from "../model/tiers.mjs";
+import * as obstructed from "./obstructed.mjs";
 
 export const SETTING_REGIONAL_GREY = "regionalGreyscale";
 export const SETTING_FOG_GREY = "greyscaleInFog";
@@ -119,21 +121,12 @@ let neutralised = false;
 /* -------------------------------------------- */
 
 export function isEnabled() {
-  try {
-    return game.settings.get(MODULE_ID, SETTING_REGIONAL_GREY) === true;
-  } catch {
-    return true;
-  }
+  return flag(SETTING_REGIONAL_GREY, true);
 }
 
 /** How much of the greyscale reaches explored ground outside current vision, 0..1. */
 export function fogGrey() {
-  try {
-    const value = game.settings.get(MODULE_ID, SETTING_FOG_GREY);
-    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : FOG_GREY_DEFAULT;
-  } catch {
-    return FOG_GREY_DEFAULT;
-  }
+  return Math.min(1, Math.max(0, number(SETTING_FOG_GREY, FOG_GREY_DEFAULT)));
 }
 
 export function registerSettings() {
@@ -271,6 +264,16 @@ export function observerGreyIsFlat() {
   return (source.lightRadius ?? source.data?.lightRadius ?? 0) <= 0;
 }
 
+/**
+ * The ramp's inputs for this frame, for this filter and for the fog overlay's copy of it
+ * (`darkness-mask.mjs`), so the two grey obstructed ground alike.
+ *
+ * @returns {{strength: number, colour: number, dark: number, flat: number}}
+ */
+export function greyInputs() {
+  return { strength: observerGreyness(), ...rungs(), flat: observerGreyIsFlat() ? 1 : 0 };
+}
+
 /* -------------------------------------------- */
 /*  1. Disable every existing route             */
 /* -------------------------------------------- */
@@ -325,7 +328,9 @@ export function neutralise() {
     0,
     1
   );
-  greynessByMode.set(data.id ?? "darkvision", greyness);
+  const id = data.id ?? "darkvision";
+  greynessByMode.set(id, greyness);
+  const oldSaturation = data.vision?.defaults?.saturation;
 
   if (data.canvas?.uniforms) data.canvas.uniforms.saturation = 0;
   if (data.vision?.defaults) data.vision.defaults.saturation = 0;
@@ -336,6 +341,22 @@ export function neutralise() {
   }
 
   CONFIG.Canvas.visionModes.darkvision = new mode.constructor(data);
+  clearStaleSaturation(id, oldSaturation);
+}
+
+/**
+ * Documents are prepared before `setup`, so a token that has not been re-prepared since still holds
+ * the old mode's saturation from PF1's `_syncSenses`, which route 2 then reads. §6.2.11.
+ */
+function clearStaleSaturation(id, oldSaturation) {
+  if (!oldSaturation) return;
+  for (const scene of game.scenes ?? []) {
+    for (const token of scene.tokens ?? []) {
+      if ((token.sight?.visionMode !== id) || (token.sight.saturation !== oldSaturation)) continue;
+      if (token.flags?.pf1?.customVisionRules) continue;
+      token.sight.saturation = 0;
+    }
+  }
 }
 
 /* -------------------------------------------- */
@@ -363,6 +384,8 @@ function buildFilterClass() {
     static defaultUniforms = {
       darknessTexture: null,
       visionTexture: null,
+      hasObstructed: false,
+      obstructedTexture: PIXI.Texture.EMPTY,
       screenDimensions: [1, 1],
       strength: 0,
       colourLevel: 2 / 3,
@@ -376,13 +399,17 @@ function buildFilterClass() {
       fogGrey: FOG_GREY_DEFAULT,
     };
 
-    static fragmentShader = `
-  precision ${PIXI.settings.PRECISION_FRAGMENT} float;
+    /** @override */
+    static _createFragmentShader() {
+      return `
+  precision ${PIXI.Program.defaultFragmentPrecision} float;
   varying vec2 vTextureCoord;
   varying vec2 vMaskTextureCoord;
   uniform sampler2D uSampler;
   uniform sampler2D darknessTexture;
   uniform sampler2D visionTexture;
+  uniform bool hasObstructed;
+  uniform sampler2D obstructedTexture;
   uniform float strength;
   uniform float colourLevel;
   uniform float darkLevel;
@@ -406,7 +433,11 @@ function buildFilterClass() {
       // (\`darkness-lighting.mjs:93\`), and the epsilon matters: the vision mask is antialiased at
       // its rim, so a strict test flickers along the polygon edge as the observer moves.
       if ( fogGrey < 1.0 ) {
-        grey *= mix(fogGrey, 1.0, step(0.001, texture2D(visionTexture, vMaskTextureCoord).r));
+        float seen = step(0.001, texture2D(visionTexture, vMaskTextureCoord).r);
+        // §4.3.5's obstructed ground is cut from the vision mask but drawn with its live light, so it
+        // is greyed as ground in view, not kept in colour as memory. Green marks the region, at any depth.
+        if ( hasObstructed ) seen = max(seen, texture2D(obstructedTexture, vMaskTextureCoord).g);
+        grey *= mix(fogGrey, 1.0, seen);
       }
 
       vec3 straight = color.rgb / color.a;
@@ -416,6 +447,7 @@ function buildFilterClass() {
 
     gl_FragColor = color;
   }`;
+    }
 
     /**
      * @override
@@ -426,12 +458,16 @@ function buildFilterClass() {
      */
     apply(filterManager, input, output, clear, currentState) {
       const u = this.uniforms;
-      const { colour, dark } = rungs();
-      u.strength = observerGreyness();
+      const { strength, colour, dark, flat } = greyInputs();
+      u.strength = strength;
       u.colourLevel = colour;
       u.darkLevel = dark;
       u.fogGrey = fogGrey();
-      u.flatGrey = observerGreyIsFlat() ? 1 : 0;
+      u.flatGrey = flat;
+      // With light not showing there, obstructed ground is drawn as memory, and keeps memory's colour.
+      const mask = obstructed.lightShows() ? obstructed.activeTexture() : null;
+      u.hasObstructed = !!mask;
+      u.obstructedTexture = mask ?? PIXI.Texture.EMPTY;
       u.darknessTexture = canvas?.effects?.illumination?.renderTexture ?? PIXI.Texture.WHITE;
       u.visionTexture = canvas?.masks?.vision?.renderTexture ?? PIXI.Texture.WHITE;
       super.apply(filterManager, input, output, clear, currentState);
@@ -443,8 +479,8 @@ function buildFilterClass() {
  * The class, built once on first use.
  *
  * @remarks
- * Lazily, rather than as a module-scope `class … extends`: both the base class and
- * `PIXI.settings.PRECISION_FRAGMENT` would then be dereferenced at import time, before `init`, and a
+ * Lazily, rather than as a module-scope `class … extends`: the base class would then be dereferenced
+ * at import time, before `init`, and a
  * module that throws while being imported takes its own error handling with it. Every other patch in
  * this module is built inside a function for the same reason.
  */

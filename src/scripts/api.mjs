@@ -12,9 +12,94 @@
 import { MODULE_ID } from "./constants.mjs";
 import { TIER, TIER_NAME } from "./model/tiers.mjs";
 import { evaluate } from "./model/evaluate.mjs";
+import { footprint, majorityPoints, majorityTier } from "./sample.mjs";
 import * as perception from "./vision/perception.mjs";
 import * as sceneConfig from "./ui/scene-config.mjs";
 import * as companion from "./model/companion.mjs";
+import { isItemLit } from "./model/carry.mjs";
+import { resolve as resolveLightItem } from "./model/light-items.mjs";
+import * as withheldRegions from "./withheld.mjs";
+import * as revealedRegions from "./revealed.mjs";
+import * as unexploredRegions from "./unexplored.mjs";
+import * as attenuatedRegions from "./attenuated.mjs";
+import { isPatched as umbraMaskPatched } from "./vision/umbra-mask.mjs";
+import { hold as holdReadout } from "./ui/readout.mjs";
+
+/**
+ * Regions withheld from an observer's view. DESIGN.md §4.3.2.
+ *
+ * @remarks
+ * `active()` is "the carve is installed", which it always is while this module is enabled: the
+ * umbra-mask patch runs unconditionally at `init`, and no light-model setting turns another module's
+ * carve off. A consumer that hides things on the assumption they are fogged gates on it.
+ */
+const withheld = Object.freeze({
+  LAYERS: withheldRegions.LAYERS,
+  // §4.3.5: `register(id, provider, {treatment: "obstructed"})`; present means supported.
+  TREATMENTS: withheldRegions.TREATMENTS,
+  register: withheldRegions.register,
+  unregister: withheldRegions.unregister,
+  invalidate: withheldRegions.invalidate,
+  active: () => umbraMaskPatched(),
+  get generation() {
+    return withheldRegions.currentGeneration();
+  },
+});
+
+/**
+ * Regions revealed to an observer beyond its `los`. DESIGN.md §4.3.3.
+ *
+ * @remarks
+ * Drawn into the light-perception and sight `.preview` graphics, so light decides what shows and
+ * fog never explores them; paint counts them as seen ground. Same contract as {@link withheld}.
+ */
+const revealed = Object.freeze({
+  LAYERS: revealedRegions.LAYERS,
+  register: revealedRegions.register,
+  unregister: revealedRegions.unregister,
+  invalidate: revealedRegions.invalidate,
+  active: () => umbraMaskPatched(),
+  get generation() {
+    return revealedRegions.currentGeneration();
+  },
+});
+
+/**
+ * Regions an observer sees that fog must not explore. DESIGN.md §4.3.4.
+ *
+ * @remarks
+ * The observer's light perception and sight inside these regions are drawn into the `.preview`
+ * graphics, which show but which fog's commit hides. Nothing else changes: light, paint, and
+ * detection still treat them as seen. Same contract as {@link withheld}.
+ */
+const unexplored = Object.freeze({
+  LAYERS: unexploredRegions.LAYERS,
+  register: unexploredRegions.register,
+  unregister: unexploredRegions.unregister,
+  invalidate: unexploredRegions.invalidate,
+  active: () => umbraMaskPatched(),
+  get generation() {
+    return unexploredRegions.currentGeneration();
+  },
+});
+
+/**
+ * Ground an observer sees, dimmed by another module's depth mesh. DESIGN.md §4.3.6.
+ *
+ * @remarks
+ * Seen, not withheld: nothing is carved or kept from fog, and detection is unaffected. Caps are areas
+ * never dimmed past a given depth; `invalidateCaps` redraws them without a vision refresh.
+ */
+const attenuated = Object.freeze({
+  register: attenuatedRegions.register,
+  unregister: attenuatedRegions.unregister,
+  invalidate: attenuatedRegions.invalidate,
+  invalidateCaps: attenuatedRegions.invalidateCaps,
+  active: () => umbraMaskPatched(),
+  get generation() {
+    return attenuatedRegions.currentGeneration();
+  },
+});
 
 /**
  * Breaking changes only: a removed function, a changed return shape, a changed meaning. Added
@@ -83,40 +168,11 @@ function pointOf(subject) {
  * `min`/`max` are opt-in, for the asymmetric stealth case: a creature hides in the darkest square
  * it occupies and is spotted by the brightest. No `average` — averaging tiers and re-thresholding
  * matches no rule in the game.
- */
-const SAMPLE = Object.freeze({ CENTER: "center", MIN: "min", MAX: "max" });
-
-/**
- * Every grid space a token occupies, as centre points.
  *
- * @remarks
- * The bounds walk is the live path; v13 has no `getOccupiedGridSpaceOffsets`. The optional call
- * is there because a version that adds it would handle hex grids and odd token shapes, which the
- * walk does not — on hex or gridless scenes it approximates. Only `min`/`max` sampling reaches it.
+ * `majority` is the default for tokens (§11.3.1): the highest tier more than half of a token's
+ * sample points reach. Attacks, stealth, the readout, and the light-level target all read it.
  */
-function footprint(token) {
-  const grid = canvas?.grid;
-  const doc = token?.document;
-  if (!grid || !doc) return [];
-
-  const offsets = doc.getOccupiedGridSpaceOffsets?.();
-  if (offsets?.length) {
-    return offsets.map((offset) => {
-      const { x, y } = grid.getCenterPoint(offset);
-      return { x, y, elevation: doc.elevation ?? 0 };
-    });
-  }
-
-  const b = token.bounds;
-  const size = grid.size || 100;
-  const points = [];
-  for (let y = b.y + size / 2; y < b.y + b.height; y += size) {
-    for (let x = b.x + size / 2; x < b.x + b.width; x += size) {
-      points.push({ x, y, elevation: doc.elevation ?? 0 });
-    }
-  }
-  return points.length ? points : [pointOf(token)].filter(Boolean);
-}
+const SAMPLE = Object.freeze({ CENTER: "center", MIN: "min", MAX: "max", MAJORITY: "majority" });
 
 /** The points one subject resolves to, under `sample`. */
 function pointsFor(subject, sample) {
@@ -129,7 +185,7 @@ function pointsFor(subject, sample) {
     const point = pointOf(subject);
     return point ? [point] : [];
   }
-  const points = footprint(token);
+  const points = sample === SAMPLE.MAJORITY ? majorityPoints(token) : footprint(token);
   return points.length ? points : [pointOf(token)].filter(Boolean);
 }
 
@@ -138,6 +194,7 @@ function fold(tiers, sample) {
   if (!tiers.length) return TIER.DARK;
   if (sample === SAMPLE.MIN) return Math.min(...tiers);
   if (sample === SAMPLE.MAX) return Math.max(...tiers);
+  if (sample === SAMPLE.MAJORITY) return majorityTier(tiers);
   return tiers[0];
 }
 
@@ -243,10 +300,10 @@ export function brightnessAt(points, { observer = null } = {}) {
  * @param {Token|TokenDocument|(Token|TokenDocument)[]} tokens
  * @param {object} [options]
  * @param {Token|TokenDocument|null} [options.observer]
- * @param {"center"|"min"|"max"} [options.sample="center"] - See {@link SAMPLE}
+ * @param {"majority"|"center"|"min"|"max"} [options.sample="majority"] - See {@link SAMPLE}
  * @returns {number|number[]}
  */
-export function brightnessOf(tokens, { observer = null, sample = SAMPLE.CENTER } = {}) {
+export function brightnessOf(tokens, { observer = null, sample = SAMPLE.MAJORITY } = {}) {
   const list = many(tokens);
   const obs = observer ? visionSourceFor(tokenOf(observer)) : null;
   try {
@@ -346,12 +403,15 @@ function lightIndependenceOf(id) {
  *   wins (`visibility.mjs:788`). Saved and restored here, or a probe leaves a rendering artefact
  *   on an unexamined token.
  */
-function modesSeeing(source, observed, point) {
+function modesSeeing(source, observed, point, { tolerance } = {}) {
   const found = [];
   const visibility = canvas?.visibility;
   if (!visibility?._createVisibilityTestConfig) return found;
 
-  const config = visibility._createVisibilityTestConfig(point, { object: observed });
+  // `tolerance` undefined keeps core's own default (2 px); `perceive` and `perceivedAlong` pass a
+  // token's own (a quarter of its smaller side), as `Token#isVisible` does.
+  // An array: v14 reads `points.at(0)` for the test elevation.
+  const config = visibility._createVisibilityTestConfig([point], { object: observed, tolerance });
   const modes = CONFIG.Canvas.detectionModes ?? {};
   const doc = source?.object?.document;
 
@@ -366,8 +426,9 @@ function modesSeeing(source, observed, point) {
     }
 
     if (source && doc) {
+      // Keyed by id on v14 (`common/documents/token.mjs:102`); `vision/senses.mjs` keys PF1's array.
       const run = (id) => {
-        const mode = doc.detectionModes?.find((m) => m.id === id);
+        const mode = doc.detectionModes?.[id];
         if (!mode || !mode.enabled) return;
         const impl = modes[id];
         if (!impl) return;
@@ -382,9 +443,9 @@ function modesSeeing(source, observed, point) {
         run("lightPerception");
       }
       if (observed instanceof CONFIG.Token.objectClass) {
-        for (const mode of doc.detectionModes ?? []) {
-          if (mode.id === "basicSight" || mode.id === "lightPerception") continue;
-          run(mode.id);
+        for (const id of Object.keys(doc.detectionModes ?? {})) {
+          if (id === "basicSight" || id === "lightPerception") continue;
+          run(id);
         }
       }
     }
@@ -412,10 +473,15 @@ function modesSeeing(source, observed, point) {
  * @param {Token|TokenDocument|(Token|TokenDocument)[]} observers
  * @param {Token|TokenDocument|(Token|TokenDocument)[]} observed
  * @param {object} [options]
- * @param {"center"|"min"|"max"} [options.sample="center"]
+ * @param {"majority"|"center"|"min"|"max"} [options.sample="majority"]
+ * @param {boolean} [options.lean=false] - Skip `distance` and `losBlocked` (both null), for a caller
+ *   asking about many tokens at once that needs neither.
+ * @param {(reasons: string[]) => boolean} [options.needTier] - Called with each record's `reasons`;
+ *   false skips the light sampling (`tier` and `tierName` null), as when a light-independent mode
+ *   already sees the target.
  * @returns {object|object[]}
  */
-export function perceive(observers, observed, { sample = SAMPLE.CENTER } = {}) {
+export function perceive(observers, observed, { sample = SAMPLE.MAJORITY, lean = false, needTier } = {}) {
   const obsList = many(observers).map(tokenOf).filter(Boolean);
   const targetList = many(observed).map(tokenOf).filter(Boolean);
   const out = [];
@@ -424,7 +490,7 @@ export function perceive(observers, observed, { sample = SAMPLE.CENTER } = {}) {
     const { source, dispose } = visionSourceFor(observer);
     try {
       for (const target of targetList) {
-        out.push(record(observer, source, target, sample));
+        out.push(record(observer, source, target, sample, { lean, needTier }));
       }
     } finally {
       dispose();
@@ -435,12 +501,26 @@ export function perceive(observers, observed, { sample = SAMPLE.CENTER } = {}) {
   return single ? (out[0] ?? null) : out;
 }
 
-function record(observer, source, target, sample) {
+/** Grid distance between two points in scene units, or `null` when either is missing. */
+function distanceBetween(from, to) {
+  if (!from || !to) return null;
+  return (
+    canvas?.grid?.measurePath?.([from, to])?.distance ??
+    Math.hypot(to.x - from.x, to.y - from.y) / (canvas?.dimensions?.distancePixels ?? 1)
+  );
+}
+
+function record(observer, source, target, sample, { lean = false, needTier } = {}) {
   const point = pointOf(target);
-  const reasons = point ? modesSeeing(source, target, point) : [];
+  // Core's own tolerance for a token (`Token#isVisible`): a quarter of its smaller side, so `visible`
+  // agrees with whether the token is drawn. Points stay core's 2 px.
+  const size = Math.min(target?.w ?? 0, target?.h ?? 0);
+  const tolerance = size > 0 ? size / 4 : undefined;
+  const reasons = point ? modesSeeing(source, target, point, { tolerance }) : [];
   const reason = reasons[0] ?? null;
 
-  const tier = point
+  const wantTier = typeof needTier !== "function" || needTier(reasons) !== false;
+  const tier = !wantTier ? null : point
     ? fold(
         pointsFor(target, sample).map((p) =>
           source
@@ -452,12 +532,7 @@ function record(observer, source, target, sample) {
     : TIER.DARK;
 
   const from = pointOf(observer);
-  const distance =
-    from && point
-      ? canvas?.grid?.measurePath?.([from, point])?.distance ??
-        Math.hypot(point.x - from.x, point.y - from.y) /
-          (canvas?.dimensions?.distancePixels ?? 1)
-      : null;
+  const distance = lean ? null : distanceBetween(from, point);
 
   return {
     observer,
@@ -466,21 +541,38 @@ function record(observer, source, target, sample) {
     reason,
     reasons,
     tier,
-    tierName: TIER_NAME[tier],
+    tierName: tier === null ? null : TIER_NAME[tier],
     lightIndependent: lightIndependenceOf(reason),
     blinded: source?.isBlinded === true,
     distance: distance === null ? null : +distance.toFixed(2),
-    losBlocked:
-      from && point
-        ? CONFIG.Canvas.polygonBackends.sight.testCollision(from, point, {
-            type: "sight",
-            mode: "any",
-          }) === true
-        : null,
+    losBlocked: !lean && from && point ? sightBlocked(source, from, point, target) : null,
     // No live vision source: the canvas is not drawing for this observer, so the answer came from
     // a source built for the question. The expensive path.
     ephemeral: !observer?.vision,
   };
+}
+
+/**
+ * Whether walls (or surfaces) stand between an observer and a point.
+ *
+ * @remarks
+ * Through core's own detection test when there is a vision source, so the levels the ray crosses
+ * and the surfaces between them count (`detection-mode.mjs:211`), as they do for every detection
+ * mode. Without one, a plain sweep test on the viewed level from the observer's position.
+ *
+ * @param {PointVisionSource|null} source
+ * @param {{x: number, y: number, elevation: number}} from
+ * @param {{x: number, y: number, elevation: number}} point
+ * @param {Token|object} target
+ * @returns {boolean}
+ */
+function sightBlocked(source, from, point, target) {
+  if (source?.level) {
+    const level = canvas.scene?.levels?.get(tokenOf(target)?.document?.level) ?? source.level;
+    const test = { point: { x: point.x, y: point.y, elevation: point.elevation ?? 0 }, level };
+    return foundry.canvas.perception.DetectionMode._testCollision(source, test, { type: "sight" }) === true;
+  }
+  return CONFIG.Canvas.polygonBackends.sight.testCollision(from, point, { type: "sight", mode: "any" }) === true;
 }
 
 /**
@@ -497,10 +589,10 @@ function record(observer, source, target, sample) {
  * @param {Token|TokenDocument} observed
  * @param {object} [options]
  * @param {(Token|TokenDocument)[]} [options.observers]
- * @param {"center"|"min"|"max"} [options.sample="center"] - `"min"` is the hider's rule
+ * @param {"majority"|"center"|"min"|"max"} [options.sample="majority"] - See {@link SAMPLE}
  * @returns {object[]}
  */
-export function perceivedBy(observed, { observers, sample = SAMPLE.CENTER } = {}) {
+export function perceivedBy(observed, { observers, sample = SAMPLE.MAJORITY } = {}) {
   const target = tokenOf(observed);
   if (!target) return [];
 
@@ -512,6 +604,95 @@ export function perceivedBy(observed, { observers, sample = SAMPLE.CENTER } = {}
   return many(results).sort(
     (a, b) => Number(b.visible) - Number(a.visible) || b.tier - a.tier
   );
+}
+
+/**
+ * Which points of a path each observer could have seen the token at. Stealth's call for a move.
+ *
+ * @remarks
+ * {@link perceivedBy} answers for where the token stands now. A stealth check also asks about the
+ * path it took to get there, so this tests every point with **one** vision source per observer —
+ * the sweep is the expensive part (§9.6), and the points cost only a containment test each.
+ *
+ * Each point is where the token's centre was. Detection modes still get the token itself as the
+ * object, so its current statuses (invisible) decide as they would on the canvas. The tolerance is
+ * core's own for a token, a quarter of its smaller side (`Token#isVisible`), so a point counts as
+ * seen exactly when the token standing there would have been drawn.
+ *
+ * `tier` is the `"majority"` reading (§11.3.1) of the token standing at each point: the token's own
+ * majority points, shifted from where it stands now to the point.
+ *
+ * Observers default to every other token on the scene with sight enabled, as in
+ * {@link perceivedBy}. Records come back with observers that saw any point first.
+ *
+ * @param {Token|TokenDocument} observed
+ * @param {{x: number, y: number, elevation?: number}[]} points - Token centres along the path.
+ *   A point without `elevation` takes the token's current one.
+ * @param {object} [options]
+ * @param {(Token|TokenDocument)[]} [options.observers]
+ * @returns {{observer: Token, observed: Token, samples: object[], seen: number[], blinded: boolean,
+ *   ephemeral: boolean}[]}
+ */
+export function perceivedAlong(observed, points, { observers } = {}) {
+  const target = tokenOf(observed);
+  if (!target) return [];
+
+  const ownElevation = target.document?.elevation ?? 0;
+  const path = (points ?? []).map((p) =>
+    Number.isFinite(p?.x) && Number.isFinite(p?.y)
+      ? { x: p.x, y: p.y, elevation: Number.isFinite(p.elevation) ? p.elevation : ownElevation }
+      : null
+  );
+  const size = Math.min(target.w ?? 0, target.h ?? 0);
+  const tolerance = size > 0 ? size / 4 : undefined;
+
+  // The majority points as offsets from the token's centre, re-placed at each path point.
+  const centre = target.center;
+  const offsets = centre ? majorityPoints(target).map((p) => ({ dx: p.x - centre.x, dy: p.y - centre.y })) : [];
+  if (!offsets.length) offsets.push({ dx: 0, dy: 0 });
+
+  const candidates = (observers ? many(observers).map(tokenOf) : canvas?.tokens?.placeables ?? [])
+    .filter(Boolean)
+    .filter((token) => token !== target && token.document?.sight?.enabled !== false);
+
+  const out = [];
+  for (const observer of candidates) {
+    const { source, dispose } = visionSourceFor(observer);
+    try {
+      const from = pointOf(observer);
+      const tierAt = (p) =>
+        source ? perception.withObserver(source, () => perception.perceivedTier(p, source)) : evaluate(p).tier;
+      const samples = path.map((point, index) => {
+        if (!point) return { index, point: null, visible: false, reason: null, reasons: [], tier: TIER.DARK, distance: null };
+        const reasons = modesSeeing(source, target, point, { tolerance });
+        const tier = majorityTier(
+          offsets.map((o) => tierAt({ x: point.x + o.dx, y: point.y + o.dy, elevation: point.elevation }))
+        );
+        const distance = distanceBetween(from, point);
+        return {
+          index,
+          point,
+          visible: reasons.length > 0,
+          reason: reasons[0] ?? null,
+          reasons,
+          tier,
+          distance: distance === null ? null : +distance.toFixed(2),
+        };
+      });
+      out.push({
+        observer,
+        observed: target,
+        samples,
+        seen: samples.filter((s) => s.visible).map((s) => s.index),
+        blinded: source?.isBlinded === true,
+        ephemeral: !observer?.vision,
+      });
+    } finally {
+      dispose();
+    }
+  }
+
+  return out.sort((a, b) => Number(b.seen.length > 0) - Number(a.seen.length > 0));
 }
 
 /* -------------------------------------------- */
@@ -553,6 +734,22 @@ export function setSceneTier(tier, scene = canvas?.scene) {
   return sceneConfig.setSceneTier(tier, scene);
 }
 
+/**
+ * The flat scene update {@link setSceneTier} would write, for a caller writing it itself.
+ *
+ * @remarks
+ * For folding a tier into another update (a scene's activation) or sending it with update options.
+ * Both fields or neither — the flag is the source of truth and the darkness level is derived from the
+ * tier table (§10.5.1). **Does not check the darkness lock**; on a locked scene core silently drops
+ * the darkness half, so check `scene.environment.darknessLock` first.
+ *
+ * @param {number} tier - A {@link TIER} value the ambient can hold
+ * @returns {object|null} `{"flags.pf1-lighting.tier", "environment.darknessLevel"}`, or null
+ */
+export function sceneTierUpdate(tier) {
+  return sceneConfig.sceneTierUpdate(tier);
+}
+
 /* -------------------------------------------- */
 /*  Light effects                               */
 /* -------------------------------------------- */
@@ -579,6 +776,10 @@ const lights = Object.freeze({
   clearAll: companion.clearAll,
   list: companion.list,
   place: companion.place,
+  // Added 2026-12-01 for astora-mod's improvised weapons (a torch's fire); feature-detect with
+  // `api.lights.isLit !== undefined`.
+  isLit: isItemLit,
+  isLightItem: (item) => !!resolveLightItem(item),
 });
 
 /* -------------------------------------------- */
@@ -609,14 +810,39 @@ export function build() {
 
     perceive,
     perceivedBy,
+    // §11.4.2. Added 2026-11-09 for astora-mod's stealth; feature-detect with
+    // `api.perceivedAlong !== undefined`.
+    perceivedAlong,
     registerLightIndependentMode,
 
     sceneTier,
     setSceneTier,
+    // Added 2026-09-24 for astora-mod's daylight driver; `VERSION` unchanged.
+    sceneTierUpdate,
 
     // §12. Added, not changed, so `VERSION` does not move — a consumer feature-detects with
     // `api.lights !== undefined` rather than on the version.
     lights,
+
+    // §4.3.2. Added 2026-10-05 for astora-mod's wall umbras; feature-detect with
+    // `api.withheld !== undefined`.
+    withheld,
+
+    // §4.3.3. Added 2026-10-08 for astora-mod's tile reveals; feature-detect with
+    // `api.revealed !== undefined`.
+    revealed,
+
+    // §4.3.4. Added 2026-10-08 for astora-mod's roofs seen from above; feature-detect with
+    // `api.unexplored !== undefined`.
+    unexplored,
+
+    // §4.3.6. Added 2026-11-21 for astora-mod's tapered fog; feature-detect with
+    // `api.attenuated !== undefined`.
+    attenuated,
+
+    // §11.9. Added 2026-11-17 for astora-mod's teleport crosshair; feature-detect with
+    // `api.holdReadout !== undefined`. Returns a release function.
+    holdReadout,
   }));
 }
 

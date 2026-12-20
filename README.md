@@ -5,8 +5,8 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
 **Manifest URL:** `https://github.com/Hamilcarbarcas/pf1-lighting/releases/latest/download/module.json`
 
 ## Requirements
-- Foundry VTT v13
-- PF1e system v11.10
+- Foundry VTT v14
+- PF1e system v12.0
 
 ## Contents
 
@@ -21,6 +21,8 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
   - [Presets](#presets)
   - [Light effects](#light-effects)
     - [The token light button](#the-token-light-button)
+    - [The tile light button](#the-tile-light-button)
+    - [The light badge](#the-light-badge)
     - [Fuel](#fuel)
     - [Light on an item](#light-on-an-item)
     - [What is lit on this scene](#what-is-lit-on-this-scene)
@@ -28,8 +30,11 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
   - [Ambient lighting changes](#ambient-lighting-changes)
     - [Interior regions](#interior-regions)
       - [Light spill](#light-spill)
+      - [Skylights and openings](#skylights-and-openings)
+    - [Roofs](#roofs)
   - [Light level tooltip](#light-level-tooltip)
   - [Token Vision](#token-vision)
+  - [Roll Bonuses light level](#roll-bonuses-light-level)
 - [Configuration](#configuration)
   - [Edit Light Sources](#edit-light-sources)
   - [Edit Presets](#edit-presets)
@@ -214,25 +219,45 @@ they will not be replaced or updated when the mod updates.
 Token or object based lighting that can be driven by light producing items in a token's inventory.
 These settings do not interfere with any configuration in the token's settings.
 
-### The token light button
+With **Wall Height** installed, a light effect on a token shines from the token's height, so walls
+lower than the token don't block it.
+
+### Quick Light Settings
 
 Adds a **light bulb** button to the HUD of tokens.
 
-- **Click** it to open the light effect selector, or disable any current light sources if active.
+- **Left-Click** opens the light effect selector, or disables any current light sources if active.
 - **Right-click** opens the selector whether or not something is already lit, allowing to hot-swap
 between lighting effects.
 
-The selector lists **the light sources on that actor** - the torches, lanterns, etc. in its
-inventory - with the fuel remaining beside each. A source you have no fuel for is shown greyed out
-rather than hidden, so the lantern in your hand does not silently vanish from the list.
+The selector lists **light sources on that actor** with the fuel remaining beside each. A source you 
+have no fuel for is shown but greyed outn.
 
-While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is ever 
-greyed out - everything in the list is lightable.
+While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is greyed out; everything in the list is lightable.
 
-A GM gets one extra row at the top, **Any light source…**, which offers every preset and
-ignores inventory and fuel entirely.
+A GM gets one extra row at the top, **Any light source…**, which offers every preset and ignores inventory 
+and fuel entirely.
 
-A player whose actor is carrying nothing that gives light gets no button.
+An actor carrying nothing that gives light gets no button for non-GMs.
+
+#### Tile lights
+
+A GM gets the same **Quick Light** button on a tile's HUD. It lists every preset and functions the 
+same as the any light source option on actors.
+
+The light moves, rotates, copies, and is deleted with the tile. While the tile is hidden it gives no light;
+the same goes for a hidden token's light effects. An invisible token still gives light.
+
+Tile configuration menus now have light settings on them as well for full light settings. Lights configured
+there add an italic **As configured** row at the top of the quick light button's list.
+
+### Light badges
+
+A token with a light effect on it shows a small badge on its right edge: a **flame** in the
+light's color, or a violet **moon** for darkness. Everyone who can see the token sees the badge. A
+light set up in the token's configuration menu doesn't get one.
+
+The badge can be disabled with **Show light badge on tokens** in the module settings.
 
 ### Fuel
 
@@ -252,19 +277,27 @@ If fuel is set to be removed automatically, lights are extinguished when fuel is
 
 A stack of fuel that runs out is set to zero rather than deleted.
 
+A light lit from an item goes with the item. Hand a lit torch over, drop it on the map, or loot it
+from a pile (Item Piles), and it stays lit on whoever or whatever has it now, with its burn time
+carried over. Moving one torch out of a stack leaves the light where it was.
+
 Many basic light items are already configured to be recognized by this system. **Edit Light Sources** 
 in the mod's settings allows for custom registration of more items.
 
 ### Light on an item
 
 Items can be configured individually as light sources directly on the item as well, on the **Advanced** 
-tab of its item sheet:
+tab of its item sheet (on an item that doesn't emit light yet, tick the section under **Optional Sections** on the same tab):
 
 | Control | What it does |
 | --- | --- |
 | **Emits light** | Whether this item gives off light |
-| **Light preset** | Which preset it gives off |
+| **Light preset** | Which preset it gives off, or **Custom** for a light configured on this item alone |
 | **Fuel** | The item consumed while it burns, and how long one item lasts |
+
+The edit button beside the preset opens the light configuration window, filled in from the selected
+preset, so an item can start from a preset and change only what differs. Saving it switches the item to
+**Custom**. Switching back to a preset keeps the custom light saved for later.
 
 A blank fuel field defaults to a light source that works indefinitely.
 
@@ -285,6 +318,9 @@ For example, torches increase the light level one step to a radius of 40 feet (t
 light). If two torches on a dark scene have overlapping areas, that area is increased two steps,
 providing normal light.
 
+Light colors do not add up where lights overlap: the strongest tint wins, so an overlap is only as
+colorful as its most colorful light.
+
 ![Overlapping Light Sources](assets/overlap.png)
 
 ## Ambient lighting changes
@@ -300,7 +336,7 @@ They change the scene instantaneously rather than as a gradual transition.
 
 ![Scene Lighting Buttons](assets/lighting-controls-ambient-buttons.png)
 
-A scene with **darkness locked** shows no buttons, as Foundry refuses changes to it. 
+A scene with **darkness locked** shows no buttons, as Foundry refuses changes to it.
 
 ### Interior regions
 
@@ -348,6 +384,27 @@ creature can see, perception, and any darkness sources covering it.
 
 Light spill can be enabled/disabled in the mod's settings.
 
+#### Skylights and openings
+
+The **Openings** option on a *Restrict Global Illumination* behavior lets light spill across that 
+region's own outline wherever no wall is standing on it. This does not change the behavior of any
+walls that share an edge with the region, but does allow light spill on region edges that do not
+have any walls as though it were a window.
+
+If enabled, a hole cut in the interior region will act as a skylight, spilling light from it.
+
+This setting is off by default.
+
+### Roofs
+
+A tile with **Restricts Light** ticked (on its **Overhead** tab) acts as a roof. It shows the
+scene's outdoor light level, not the rooms beneath it, and the lights inside do not light it. A light
+placed higher than the roof still does. When the roof fades for a token underneath, the rooms show
+through as normal. The light level tooltip follows suit, reading the roof where it is drawn and the
+room where it has faded.
+
+A tile without **Restricts Light** is lit like the ground under it, the same as core Foundry.
+
 ## Light level tooltip
 
 A tooltip beside the pointer showing the light level under the cursor, or of a hovered token. **Alt+L**
@@ -368,8 +425,9 @@ a magical darkness lowers it.
 Hovering a token also shows its name. If a player does not have permission to read the nameplate of a 
 token it instead reads `???`.
 
-Token readouts sample the center plus four quarter-offset points and report the **brightest**, so a 
-token straddling a light's edge reads its as lit.
+Token readouts report the level that **most of the token** is in: the highest level reached by more
+than half of its sample points (the center and four points halfway to its corners; for a token larger
+than one square, the center of each square it covers and its center). Three of five points lit means lit.
 
 ## Token Vision
 
@@ -380,7 +438,23 @@ controls, or a hotkey (**Alt+O** by default).
 - **On** (default) - selecting a token as GM shows you what that token perceives.
 - **Off** - you keep full GM vision regardless of selected tokens
 
+With two or more sighted tokens selected, **GM vision with several tokens selected** determines how
+the light is rendered. The default is full GM vision, but it can be configured to instead render the
+first selected token or combine the vision of all tokens. Note that combined vision can significantly 
+impact performance based on the amount of lighting in the scene and number of tokens selected.
+
 This setting has no effect on non-GM users.
+
+## Roll Bonuses light level
+
+With [Roll Bonuses](https://github.com/dmrickey/fvtt-ckl-roll-bonuses) installed, items gain a
+**Light Level** target: the bonus applies only while a token's light is **at**, **above**, or
+**below** a chosen level.
+
+- **Whose light** - Self, Target, Self or Target, or Self and Target. With several targets, every
+  target must match.
+- A token's light is the level **most of the token** is in (as in the readout), read from the map
+  rather than from anyone's view.
 
 # Configuration
 
@@ -470,6 +544,15 @@ makes every transition a sharp line.
 Default for core Foundry is 0.5, but this mod makes all areas outside your field of view dark, which
 already acts to darken it. Areas hidden by fog remain black and are unaffected.
 
+**Obstructed ground memory** is how lightly explored ground is fogged when the only thing hiding it
+is something low, such as the strip behind a short wall seen from above (another module decides which
+ground that is). 0 fogs it like any other unseen ground; 1 makes it as bright as if it were seen, and
+it is never brighter. That ground also shows its current light level. Unexplored ground stays black.
+
+**Obstructed ground edge fade** is how far, in grid squares, that ground fades into the ground beside
+it that is in view: its light, light color, and fog blend across instead of stopping at a line. 0 leaves
+only Foundry's own soft edge.
+
 **See-in-darkness brightness** adjusts how bright terrain looks to a creature with *see in darkness* 
 or *true seeing*. Foundry lightens this vision type by default; negative values dim it back toward 
 a normal vision.
@@ -507,10 +590,16 @@ only matters for determining the accuracy of lighting lines along walls and othe
 
 ![Light Spill at 5 Pixels](assets/spill-5-pixel.png)
 
-**Dragging many tokens at once as a GM with token vision on** can be another slowdown point. If token
-vision animation is enabled, a token's vision model is re-calculated repeatedly as it moves across the
-scene. If many tokens are selected, it recalculates for each of them, stacking additively. Turning
-**Token Vision** off (**Alt+O** by default) prevents those calculations.
+**Dragging many tokens at once as a GM with token vision on** can be another slowdown point. A token's
+vision model is re-calculated repeatedly as it moves across the scene, and with several tokens it
+recalculates for each of them. Selecting several tokens shows full GM vision by default, which avoids
+this; **GM vision with several tokens selected** changes that.
+
+**Vision update interval while moving** sets how often a moving token's vision and light update. Raising
+it makes movement smoother on large scenes, with the edge of vision and light trailing a little further
+behind the token. If updates are slow on a busy scene, they space out on their own, as far as about eight a
+second. While something moves, other tokens check whether they can be seen in turn, so one may appear or
+vanish a moment late, and the rest catch up within a moment of it stopping. 0 updates every frame and checks every token.
 
 # More
 

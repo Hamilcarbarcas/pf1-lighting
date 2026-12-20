@@ -51,7 +51,7 @@ import {
   suppressors as registrySuppressors,
   version,
 } from "./registry.mjs";
-import { CLIPPER_SCALE, groupRings, toClipperPath } from "../geometry.mjs";
+import { CLIPPER_SCALE, groupRings, shapeVersion, toClipperPath } from "../geometry.mjs";
 import { applyTransform, breaks, eligibilityFn } from "./contest.mjs";
 import { normaliseEmission } from "./ramp.mjs";
 import { TIER, resolveTier, stepTier, tierCeiling, tierOf } from "./tiers.mjs";
@@ -64,6 +64,12 @@ import * as areas from "./areas.mjs";
  * one scale and consumed at another reads as "the polygon vanished", not as a unit error.
  */
 const SCALE = CLIPPER_SCALE;
+
+/**
+ * A lit piece narrower than this on average, in pixels, is a sliver: two darknesses' edges that nearly
+ * meet leave one, a fraction of a pixel wide, where nothing is lit.
+ */
+const SLIVER_WIDTH = 1;
 
 /** Recursion limit for annulus splitting; a shape needing this many cuts is pathological. */
 const MAX_SPLIT_DEPTH = 8;
@@ -152,6 +158,34 @@ const rectPath = (minX, minY, maxX, maxY) => [
 /* -------------------------------------------- */
 
 /**
+ * {@link splitAnnuli}, keeping track of what was split: each hole-free piece, with the holed ring it
+ * came from as `whole` (`{outer, holes}`, shared by every piece of it), or `null` for a ring that
+ * had no holes.
+ *
+ * @remarks
+ * The pieces are still what the cell list carries; everything reading `cell.polygon` for coverage
+ * gets the same hole-free rings it always did. `whole` is for the renderer alone (DESIGN.md
+ * §6.2.1, "Holes instead of cuts", 2026-12-06): a light can be drawn with holes, so it draws the
+ * whole once rather than its pieces, and the cuts between them never reach the screen.
+ *
+ * @param {ClipperLib.IntPoint[][]} paths
+ * @returns {{polygon: PIXI.Polygon, whole: {outer: PIXI.Polygon, holes: PIXI.Polygon[]}|null}[]}
+ */
+function sourcePieces(paths) {
+  const out = [];
+  for (const { outer, holes } of groupRings(toPolygons(paths))) {
+    if (!holes.length) {
+      out.push({ polygon: outer, whole: null });
+      continue;
+    }
+    const whole = { outer, holes };
+    const rings = [outer, ...holes].map((ring) => toClipperPath(ring, SCALE));
+    for (const polygon of toPolygons(splitAnnuli(rings))) out.push({ polygon, whole });
+  }
+  return out;
+}
+
+/**
  * Split a Clipper solution into simple, hole-free rings.
  *
  * @remarks
@@ -237,6 +271,30 @@ function splitAnnuli(paths, depth = 0) {
     ...splitAnnuli(intersection(paths, [top]), depth + 1),
     ...splitAnnuli(intersection(paths, [bottom]), depth + 1),
   ];
+}
+
+/**
+ * Paths with each sliver left out, by average width (twice the area over the perimeter). A hole left
+ * out is filled, a piece left out is dropped.
+ *
+ * @remarks
+ * 2026-12-20. A darkness overlapping a deeper darkness inside a torch left the torch a lit piece 0.2px
+ * wide along the deeper darkness's edge, where the darkness's own edge, carved by the deeper one,
+ * came out a hair off it. The piece was drawn as a clone of the torch, and the torch's colour faded
+ * into the darkness from both its sides (`render/cut-feather.mjs`): an orange line under the black,
+ * and the darkness's bite split in two along it.
+ */
+function withoutSlivers(paths) {
+  return paths.filter((path) => {
+    if (path.length < 3) return false;
+    let perimeter = 0;
+    for (let i = 0; i < path.length; i++) {
+      const a = path[i];
+      const b = path[(i + 1) % path.length];
+      perimeter += Math.hypot(b.X - a.X, b.Y - a.Y);
+    }
+    return (2 * Math.abs(ClipperLib.Clipper.Area(path))) / perimeter >= SLIVER_WIDTH * SCALE;
+  });
 }
 
 /** Clipper paths → PIXI polygons, dropping degenerate rings. */
@@ -609,39 +667,80 @@ function stampDomains(cells, domains, sceneTier) {
   if (!domains) return cells;
 
   const out = [];
+  // Each holed ring's domain when the ring lies wholly inside one, else null. See below.
+  //
+  // The ring, holes and all, not its outer boundary: a region inside the hole (a darkness's own
+  // area, say) makes the open-ground domain "the scene less that region", which the outer disc does
+  // not fit inside while the lit ring around it does.
+  const net = (paths) => Math.abs(paths.reduce((sum, p) => sum + ClipperLib.Clipper.Area(p), 0));
+  const homes = new Map();
+  const homeOf = (whole) => {
+    if (homes.has(whole)) return homes.get(whole);
+    let home = null;
+    const ring = [whole.outer, ...whole.holes].map((polygon) => toClipperPath(polygon, SCALE)).filter((p) => p?.length);
+    const full = ring.length ? net(ring) : 0;
+    if (full > 0) {
+      for (const domain of domains.list) {
+        const part = intersection(ring, domain.paths);
+        if (!part.length) continue;
+        if (Math.abs(full - net(part)) <= full * 1e-4) home = domain;
+        break;
+      }
+    }
+    homes.set(whole, home);
+    return home;
+  };
+
   for (const cell of cells) {
     if (cell.kind !== "clip" && cell.kind !== "reduced") {
       out.push(cell);
       continue;
     }
 
+    // A piece of a holed ring that lies wholly in one domain keeps its polygon and its `whole`
+    // (2026-12-19). Re-splitting it below rebuilt the same piece with `whole: null`, so on any scene
+    // with an ambient region a darkness inside a light lost §6.2.1's holed drawing: the light was cut
+    // into pieces, and pieces are drawn hard, which showed as a hard rim of the light's colour round
+    // the darkness. The whole ring is tested, not the piece, so every piece of the ring keeps it or
+    // none does, and a ring is never drawn whole over a piece some domain has moved.
+    const home = cell.whole ? homeOf(cell.whole) : null;
+    if (home) {
+      out.push({ ...cell, base: home.tier, baseAmbient: home.ambient !== false, clipped: true });
+      continue;
+    }
+
+    // §9.13: a polygon split against these domains before needs no Clipper. Same polygon objects
+    // back, which also keeps `clip.assign` (identity) from restaging an unmoved light.
+    const { ref, version } = stampKey(cell);
+    const memo = ref ? stampMemo.get(ref) : null;
+    if (memo && (memo.version === version) && (memo.domains === domains) && (memo.sceneTier === sceneTier)) {
+      for (const part of memo.parts) out.push({ ...cell, ...part });
+      continue;
+    }
+    const parts = [];
+
     const path = toClipperPath(cell.polygon, SCALE);
     // Nowhere near a region, so it stands on the scene's own ambient and needs no Clipper at all.
     // The common case, and the reason the extent of the areas is what is tested.
     if (!path?.length || !boxesOverlap(boundsOf(path), domains.box)) {
-      out.push({ ...cell, base: sceneTier, baseAmbient: true });
-      continue;
-    }
-
-    for (const domain of domains.list) {
-      const part = intersection([path], domain.paths);
-      if (!part.length) continue;
-      // `splitAnnuli` because these cells are drawn by a source, and a source shape is one closed
-      // ring (§6.2.1). Intersecting a disc with "the scene minus this room" produces exactly the
-      // annulus that rule exists for.
-      for (const polygon of toPolygons(splitAnnuli(part))) {
-        // §4.4c. Absent on a §10.7 domain — the fast path hands this function that list directly,
-        // and every entry in it is an ambient area — so the flag reads "ambient unless told
-        // otherwise", which is what `groundDomains` is the only thing able to say.
-        out.push({
-          ...cell,
-          polygon,
-          base: domain.tier,
-          baseAmbient: domain.ambient !== false,
-          clipped: true,
-        });
+      parts.push({ base: sceneTier, baseAmbient: true });
+    } else {
+      for (const domain of domains.list) {
+        const part = intersection([path], domain.paths);
+        if (!part.length) continue;
+        // `splitAnnuli` because these cells are drawn by a source, and a source shape is one closed
+        // ring (§6.2.1). Intersecting a disc with "the scene minus this room" produces exactly the
+        // annulus that rule exists for.
+        for (const { polygon, whole } of sourcePieces(part)) {
+          // §4.4c. Absent on a §10.7 domain — the fast path hands this function that list directly,
+          // and every entry in it is an ambient area — so the flag reads "ambient unless told
+          // otherwise", which is what `groundDomains` is the only thing able to say.
+          parts.push({ polygon, whole, base: domain.tier, baseAmbient: domain.ambient !== false, clipped: true });
+        }
       }
     }
+    if (ref) stampMemo.set(ref, { version, domains, sceneTier, parts });
+    for (const part of parts) out.push({ ...cell, ...part });
   }
   return out;
 }
@@ -692,9 +791,68 @@ const groundBrightness = (ambient) => (ambient ? ambient.brightnessAt() : ambien
  * argument, and needs no new parameter.
  */
 function outsideOf(domain, scale) {
+  const hit = outsideMemo.get(domain);
+  if (hit?.scale === scale) return hit.paths;
   const rect = ambientDomain(scale);
-  if (!rect) return [];
-  return difference([rect], domain.paths);
+  const paths = rect ? difference([rect], domain.paths) : [];
+  outsideMemo.set(domain, { scale, paths });
+  return paths;
+}
+
+/* -------------------------------------------- */
+/*  Memos across recomputes – DESIGN.md §9.13   */
+/* -------------------------------------------- */
+
+// A light moving recomputes the whole field, but most of it is lights that did not move. These carry
+// work from one recompute to the next, keyed on objects that only change when their input does: a
+// source keeps its `shape` until it is re-initialised, and the ambient domains depend on the areas
+// alone. A recompute while one torch walks then redoes that torch's share and little else.
+
+/** `outsideOf` per domain object. Domains are cached below, so this hits across recomputes. */
+const outsideMemo = new WeakMap();
+
+/** {@link ambientDomains}, on the areas' version, the scene tier, the scale, and the scene rect. */
+let domainsMemo = null;
+function ambientDomainsCached(scale, base) {
+  const rect = canvas?.dimensions?.sceneRect;
+  const key = `${areas.version()}|${base}|${scale}|${rect?.x},${rect?.y},${rect?.width},${rect?.height}`;
+  if (domainsMemo?.key === key) return domainsMemo.value;
+  const value = ambientDomains(scale, base);
+  domainsMemo = { key, value };
+  return value;
+}
+
+/**
+ * {@link stampDomains}' split of one cell. Keyed on the source with its shape version when the cell
+ * is the source's own shape (the no-suppressor path), on the polygon object otherwise.
+ */
+const stampMemo = new WeakMap();
+const stampKey = (cell) => {
+  const source = cell.emitter?.source;
+  return (source && (cell.polygon === source.shape)) ? { ref: source, version: shapeVersion(source) } : { ref: cell.polygon, version: 0 };
+};
+
+/** {@link bandPaths} per source, on its shape version and the inputs beside the shape that it reads. */
+const bandMemo = new WeakMap();
+function bandPathsCached(emitter, emission) {
+  const source = emitter.source;
+  const key = `${shapeVersion(source)}|${emission.inner}|${source?.x}|${source?.y}`;
+  const hit = source ? bandMemo.get(source) : null;
+  if (hit?.key === key) return hit.paths;
+  const paths = bandPaths(emitter, emission);
+  if (source) bandMemo.set(source, { key, paths });
+  return paths;
+}
+
+/** Two bands' overlap, per pair of cached band path arrays. Independent of the domain, so it also hits
+ * across the once-per-domain `emitStacks` runs within one recompute. */
+const pairMemo = new WeakMap();
+function pairIntersection(a, b) {
+  let row = pairMemo.get(a);
+  if (!row) pairMemo.set(a, (row = new WeakMap()));
+  let inside = row.get(b);
+  if (!inside) row.set(b, (inside = intersection(a, b)));
+  return inside;
 }
 
 /**
@@ -824,7 +982,7 @@ export function compute({ filter = true } = {}) {
   // (§10.7). `null` means there are no such regions and every ambient path below is the one it
   // was before the feature existed.
   const sceneTier = ambientTier();
-  const domains = ambientDomains(SCALE, sceneTier);
+  const domains = ambientDomainsCached(SCALE, sceneTier);
 
   /**
    * The ambient tier a light's zones are **standing on**, for `levels.levelForTier`.
@@ -942,10 +1100,10 @@ export function compute({ filter = true } = {}) {
   const regions = resolveRegions(carved.regions, emitters);
   const cache = new Map();
 
-  const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false) => {
+  const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false, bite = null) => {
     const base = baseFor(emitter, sceneTier);
-    for (const polygon of toPolygons(splitAnnuli(paths))) {
-      cells.push({ kind, polygon, emitter, suppressor, emission, tier, clipped, base });
+    for (const { polygon, whole } of sourcePieces(paths)) {
+      cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base, bite });
     }
   };
 
@@ -1004,7 +1162,14 @@ export function compute({ filter = true } = {}) {
         base: baseFor(emitter, sceneTier),
       });
     } else {
-      emit("clip", difference([path], remove), emitter, null, emitter.emission, undefined, true);
+      const lit = withoutSlivers(difference([path], remove));
+      // What was taken, for the renderer to fade the light's colour into (`render/cut-feather.mjs`).
+      // Shared by every piece. Stated here because nothing later can tell a darkness's cut from a
+      // seam between two ambient areas, where the light goes on. Everything not lit, so a sliver left
+      // out of `lit` is part of it rather than a gap through it.
+      const rings = lit.length ? toPolygons(difference([path], lit)) : [];
+      const bite = rings.length ? { rings, outline: emitter.shape } : null;
+      emit("clip", lit, emitter, null, emitter.emission, undefined, true, bite);
     }
 
     // No second cell for the regions this emitter survives in (2026-08-29). There used to be a
@@ -1297,7 +1462,7 @@ function emitStacks(emitters, base, governed, baseAmbient = true) {
   // --- Only now does anything cost an op. ---
   const bands = [];
   for (const candidate of overlapping) {
-    const paths = bandPaths(candidate.emitter, candidate.emission);
+    const paths = bandPathsCached(candidate.emitter, candidate.emission);
     if (paths) bands.push({ ...candidate, paths });
   }
   if (bands.length < 2) return [];
@@ -1315,7 +1480,8 @@ function emitStacks(emitters, base, governed, baseAmbient = true) {
       const next = bands[j];
       if (!boxesOverlap(box, next.box)) continue;
 
-      const inside = intersection(paths, next.paths);
+      // Depth one is a pair of cached bands (§9.13); deeper overlaps are rare and not memoized.
+      const inside = indices.length === 1 ? pairIntersection(paths, next.paths) : intersection(paths, next.paths);
       if (!inside.length) continue;
 
       const combo = [...indices, j];
@@ -1458,6 +1624,87 @@ function signatureMatches(next) {
 }
 
 /**
+ * What the field was computed from, by value: the second check, run only when {@link signatureMatches}
+ * fails. DESIGN.md §9.12.
+ *
+ * @remarks
+ * The identity signature cannot tell a re-initialised light from a changed one: `initialize` hands
+ * every source a new `shape` and every registry rebuild bumps `version()`, whatever changed. Selecting
+ * a token re-initialises every light three times over (PF1's debounced low-light re-init, this
+ * module's §4.4d sync, and its §4.4c settle), and on a 25-roof town each identical re-init cost a
+ * 75 ms recompute (measured 2026-10-08: three ~300 ms frames per click). `resync` already declined
+ * value comparison as dearer than the rebuild; that held at §9.6's 4.4 ms and not at 75.
+ *
+ * Per entry: the source object itself (a replaced source is a change), its polygon's points, and
+ * everything else as JSON (the entry's own config and emission, the source's position, elevation,
+ * radius, and `data`). Compared element by element; well under a millisecond for a town's lights.
+ */
+/** JSON replacer: the animation object's `time`, and nothing else. `this` is the object holding `key`. */
+function dropClock(key, value) {
+  if ((key === "time") && this && ("type" in this) && ("speed" in this)) return undefined;
+  return value;
+}
+
+function currentContent() {
+  const entries = [];
+  const add = (entry) => {
+    const { source, ...rest } = entry;
+    let data = null;
+    try {
+      // The animation clock (`data.animation.time`) advances every frame on an animated light and
+      // changes nothing the field reads.
+      data = JSON.stringify([rest, source?.x, source?.y, source?.elevation, source?.radius, source?.data], dropClock);
+    } catch {
+      // Unserializable: never equal, so the field recomputes as before.
+      data = Symbol("unserializable");
+    }
+    entries.push({ source, points: entry.shape?.points ?? null, data });
+  };
+  for (const entry of registryEmitters()) if (!entry.isGlobal) add(entry);
+  for (const entry of registrySuppressors()) add(entry);
+  return { scalars: [ambientBrightness(), areas.version(), lowLightActive()], entries };
+}
+
+function samePoints(a, b) {
+  if (a === b) return true;
+  if (!a || !b || (a.length !== b.length)) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** First difference between two contents, or null when equal. For {@link cacheStats}. */
+function contentDiff(a, b) {
+  if (!a || !b) return { reason: "no previous content" };
+  if (a.entries.length !== b.entries.length) return { reason: "entry count", was: a.entries.length, now: b.entries.length };
+  for (let i = 0; i < a.scalars.length; i++) {
+    if (a.scalars[i] !== b.scalars[i]) return { reason: ["ambient", "areas", "lowLight"][i], was: a.scalars[i], now: b.scalars[i] };
+  }
+  for (let i = 0; i < a.entries.length; i++) {
+    const x = a.entries[i];
+    const y = b.entries[i];
+    const id = y.source?.sourceId ?? i;
+    if (x.source !== y.source) return { reason: "source replaced", id };
+    if (!samePoints(x.points, y.points)) {
+      return { reason: "points", id, was: x.points?.length ?? null, now: y.points?.length ?? null };
+    }
+    if (x.data !== y.data) {
+      // The first differing character, with some context either side.
+      let k = 0;
+      while ((k < x.data.length) && (x.data[k] === y.data?.[k])) k++;
+      return { reason: "data", id, was: String(x.data).slice(Math.max(0, k - 60), k + 60), now: String(y.data).slice(Math.max(0, k - 60), k + 60) };
+    }
+  }
+  return null;
+}
+
+
+/** The content the cached field was computed from; see {@link currentContent}. */
+let content = null;
+
+/** Recomputes avoided by the content check, for the console. */
+const contentStats = { identityMisses: 0, contentHits: 0, recomputes: 0, mismatches: [] };
+
+/**
  * The current field, recomputed only when something it depends on has changed.
  *
  * @remarks
@@ -1472,8 +1719,24 @@ export function get() {
   const next = currentSignature();
   if (cached && signatureMatches(next)) return cached;
   signature = next;
+  // §9.12: a re-initialisation that changed nothing keeps the field.
+  const now = currentContent();
+  if (cached) {
+    contentStats.identityMisses++;
+    const diff = contentDiff(content, now);
+    if (!diff) {
+      contentStats.contentHits++;
+      return cached;
+    }
+    contentStats.mismatches = [...contentStats.mismatches, diff].slice(-5);
+  }
+  content = now;
+  contentStats.recomputes++;
   return (cached = compute());
 }
+
+/** How often the field was recomputed, and how often the content check saved one. */
+export const cacheStats = () => ({ ...contentStats });
 
 /**
  * Adopt the current geometry as the baseline without recomputing the field.
@@ -1504,6 +1767,7 @@ export function resync() {
 export function invalidate() {
   cached = null;
   signature = null;
+  content = null;
 }
 
 /** Debug readout: compute fresh and report only the statistics. */
