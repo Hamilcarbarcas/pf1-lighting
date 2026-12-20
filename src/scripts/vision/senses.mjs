@@ -176,7 +176,32 @@ function keyDetectionModes(doc) {
     else delete merged.limited;
     keyed[id] = merged;
   }
+  unlimitLightPerception(doc, keyed);
   doc.detectionModes = keyed;
+}
+
+/**
+ * Give `lightPerception` an unlimited range when the actor has no limited vision set.
+ *
+ * @remarks
+ * PF1 means an unset limited vision (`senses.lv.value` null) to be unlimited: `_syncSenses` writes
+ * `range: senses.lv?.total ?? Infinity`. But `BaseCharacterModel#_prepareSenses` has already set
+ * `lv.total = lv.value ?? 0`, so the range is 0, and core's `DetectionMode#_testRange` fails every
+ * range of 0 or less. In PF1's array that entry sat at index 1, where core never looked, and core's
+ * own `lightPerception` (range Infinity) was the one used. Keying the array promotes PF1's entry
+ * and every token without darkvision goes blind.
+ *
+ * An explicit limited vision (a set value, or a `senselv` Change that leaves a positive total) is
+ * kept as PF1 wrote it.
+ *
+ * @param {TokenDocument} doc
+ * @param {Record<string, object>} keyed
+ */
+function unlimitLightPerception(doc, keyed) {
+  const mode = keyed.lightPerception;
+  if (!mode || mode.range > 0) return;
+  const lv = doc.actor?.system?.traits?.senses?.lv;
+  if (lv?.value === null || lv?.value === undefined) mode.range = Infinity;
 }
 
 /**
