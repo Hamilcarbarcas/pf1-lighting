@@ -251,11 +251,6 @@ export function status() {
       // `game.pf1Lighting.render.blur()`. Nothing in this file touches it.
     },
 
-    // Whether a darkness sweep reads wall restrictions at all. False means core's behaviour is in
-    // force and every wall blocks darkness — windows and open doors included — whatever those walls
-    // are configured to allow. See `clip.patchDarknessWalls`.
-    darknessWallsPatched:
-      canvas?.app && CONFIG.Canvas.polygonBackends?.darkness?.pf1LightingDarknessWalls === true,
 
     // Foundry's global gate. False means the whole light-edge half is inert whatever is set.
     softEdgesAvailable: canvas?.performance?.lightSoftEdges === true,

@@ -260,10 +260,22 @@ function multiplierKey() {
  *
  * PF1 requests it on every select and release, through its `pf1` global, and each one re-sweeps every
  * light on the scene.
+ *
+ * PF1 v12 also asks for `initializeLighting` on every `controlToken` (`canvas/low-light-vision.mjs:151-158`),
+ * a second full re-sweep per selection that this gate never sees. Its listener has no name or id, so
+ * it is found by its body and removed; the gated re-init above, and {@link patchVisibility}, already
+ * re-size the lights whenever the multiplier moves.
  */
 export function gatePf1Reinit() {
   const lowLight = globalThis.pf1?.canvas?.lowLightVision;
   if (!lowLight?.reinitLightSources) return;
+  for (const entry of [...(Hooks.events.controlToken ?? [])]) {
+    const body = String(entry.fn);
+    if ((body.length < 300) && body.includes("canvas.perception.update") && body.includes("initializeLighting")) {
+      Hooks.off("controlToken", entry.id);
+      pf1ControlListenerRemoved = true;
+    }
+  }
   lowLight.debouncedLightSourceReInit = foundry.utils.debounce(() => {
     if (!canvas?.ready) return;
     const key = multiplierKey();
@@ -272,6 +284,9 @@ export function gatePf1Reinit() {
     lowLight.reinitLightSources();
   }, 100);
 }
+
+/** Whether PF1's per-selection `initializeLighting` listener was found and removed. */
+let pf1ControlListenerRemoved = false;
 
 let visibilityPatched = false;
 
@@ -362,13 +377,9 @@ export function status() {
     // §4.4e: false means token vision is off or a GM is in god's eye, and the multiplier is 1.
     hasObserver: hasObserver(),
     // The three globals `getRadius` decides on, spelled out: a `false` here is the reason.
-    systemVision: (() => {
-      try {
-        return game.settings.get("pf1", "systemVision");
-      } catch {
-        return null;
-      }
-    })(),
+    systemVision: globalThis.pf1?.settings?.vision ?? null,
+    // PF1 v12's per-selection re-init of every light; true means it was taken out. See `gatePf1Reinit`.
+    pf1ControlListenerRemoved,
     requiresSelection: (() => {
       try {
         return game.user.isGM || game.settings.get("pf1", "lowLightVisionMode") === true;

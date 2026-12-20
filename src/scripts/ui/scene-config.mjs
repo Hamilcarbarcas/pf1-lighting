@@ -264,17 +264,20 @@ export function registerSceneControls() {
     delete lighting.tools.day;
     delete lighting.tools.night;
 
-    // Core numbered these 4 and 5, behind the two buttons just removed. The new ones take 2–5, so
-    // the palette keeps one order per tool rather than relying on how equal orders happen to sort.
-    if (lighting.tools.reset) lighting.tools.reset.order = 6;
-    if (lighting.tools.clear) lighting.tools.clear.order = 7;
+    // v14 numbers select 1, light 2, day 3, night 4, reset 5, snap 6, palette 7, clear 8. The new
+    // ones take 3–6 in place of day and night, and the rest move up behind them, so each tool keeps
+    // its own order rather than relying on how equal orders happen to sort.
+    if (lighting.tools.reset) lighting.tools.reset.order = 7;
+    if (lighting.tools.snap) lighting.tools.snap.order = 8;
+    if (lighting.tools.togglePalette) lighting.tools.togglePalette.order = 9;
+    if (lighting.tools.clear) lighting.tools.clear.order = 10;
 
     if (canvas?.scene?.environment?.darknessLock) return;
 
     SCENE_TIERS.forEach((tier, i) => {
       lighting.tools[toolId(tier)] = {
         name: toolId(tier),
-        order: 2 + i,
+        order: 3 + i,
         // Formatted rather than handed over as a key: `getSceneControlButtons` fires long after
         // `init`, so `game.i18n` is loaded and the tier name has to be interpolated. The template's
         // own `{{localize}}` passes an already-formatted string straight through.
@@ -375,6 +378,24 @@ function inject(app, element) {
 
 /* -------------------------------------------- */
 
+/** Scenes already warned about this session. */
+const fogWarned = new Set();
+
+/**
+ * Tell the GM, once a session per scene, that shared fog of war is not supported.
+ *
+ * @remarks
+ * Decision LT-6. v14's shared fog explores what any player sees for every player, and it would mark
+ * explored the areas an umbra or a withheld region keeps from one observer. Not refused, only said:
+ * the GM may want it for a scene with no darkness in it.
+ */
+function warnSharedFog(scene) {
+  if (!game.user?.isGM || !scene || fogWarned.has(scene.id)) return;
+  if (scene.fog?.mode !== CONST.FOG_EXPLORATION_MODES.SHARED) return;
+  fogWarned.add(scene.id);
+  ui.notifications?.warn(t("Notify.SharedFog", { scene: scene.name }));
+}
+
 export function registerHooks() {
   Hooks.on("renderSceneConfig", (app, element) => {
     try {
@@ -401,6 +422,7 @@ export function registerHooks() {
   // client that was not the active GM — arrives with a stale level. Checking the one scene being
   // drawn costs a comparison.
   Hooks.on("canvasReady", () => {
+    warnSharedFog(canvas?.scene);
     if (canvas?.scene) syncScenes([canvas.scene]);
     // Seed the announcer, so the first real change reports a `previous` rather than firing on
     // arrival at a scene that has not changed at all.

@@ -9,10 +9,62 @@
 
 ## Unreleased
 
+### Changed (Foundry v14)
+
+- **Foundry v14 and PF1 v12.** This version needs Foundry v14 and Pathfinder 1e v12.0; Foundry v13
+  stays on the earlier line.
+- **Heights come from PF1 Cover and Sight only.** Wall Height has no v14 version; without PF1 Cover
+  and Sight, walls and tokens have no height.
+- **Light effects attach to regions** where they attached to measured templates; a template's effect
+  carries over with it when Foundry turns it into a region.
+- **Scene levels:** lighting is correct within the viewed level. A light effect shines only while its
+  token, tile or region is on a level in view, and interior regions on other levels are ignored.
+- **PF1's own torch, candle and lantern light effect is removed** from those items as they are added to
+  an actor, when this module manages the item, so an equipped torch is not lit while the light button
+  says it is out.
+- **Light on an item** saves as you change it. Its fields are no longer part of the item sheet's form,
+  so editing an unrelated field never writes an empty light onto the item.
+- **A moving darkness effect re-sweeps every light** at each step: Foundry v14 dropped the cheaper
+  edge-only refresh.
+- **The light palette** hides its Darkness Activation range while a selected light uses this module's
+  activation tiers, which would overwrite it.
+- **Shared fog of war is not supported;** the GM is warned once per session on a scene that uses it.
+- PF1's low-light vision no longer re-initializes every light each time a token is selected or released.
+
+### Fixed (Foundry v14)
+
+- **Tremorsense, blindsense and see invisibility detect again.** PF1 v12.0 writes a token's detection
+  modes as a list, which Foundry v14 cannot read; they are rewritten keyed by mode.
+- **The Senses window keeps Sightless.** Its double save no longer drops the flag.
+- **The Light Effects button** sits after the four light-level buttons again, not between Dim and Dark.
+- **A colored light no longer draws a hard rim along a darkness.** The light's color now fades out at
+  the darkness's edge the way its brightness does, whether the darkness is inside the light or only
+  overlaps it.
+- **A light's color follows its brightness.** With color intensity up, a light's color could show where
+  its light had already faded: a glow round a darkness, and full color in a narrow lit gap the light
+  barely reached. Color now fades with the light under it.
+- **A colored light's color fades along its wall shadows.** Where a wall cut off a colored light, its
+  color ended in a hard line along the edge of the shadow, though its brightness there was already
+  soft. The color now fades out over the same distance, including round the end of the wall that
+  casts the shadow. The wall itself stays sharp.
+- **No more seams at wall ends and corners.** The softening of light levels stopped at walls by
+  running across and then down, so around the end of a wall or a corner it left straight lines and
+  wedges where one direction was cut off and the other was not. Near walls it now spreads out in
+  every direction from each point and stops at the first wall, so it wraps round a wall's end as far
+  as that point can see. Away from walls nothing changes.
+- **Deeper darkness fades at its edge.** Its violet used to end in a hard line wherever it met lit or
+  open ground. It now fades out just inside its edge, staying sharp only along walls and the map edge.
+- **The shadow behind a darkness keeps its width when a token stops.** It no longer narrows inside the
+  darkness's outline once the token settles; it stays tangent to the darkness, as it was while moving.
+
+### Removed (Foundry v14)
+
+- The Wall Height fallback for heights, and this module's darkness-wall sweep patch (Foundry v14 handles
+  darkness walls itself).
+
 ### Added
 - **Heights from pf1-cover-and-sight**: wall heights and token eye heights are read through
-  pf1-cover-and-sight's `api.heights`, so they keep working with Wall Height turned off. Without
-  pf1-cover-and-sight, Wall Height is read directly as before.
+  pf1-cover-and-sight's `api.heights`, so they keep working with Wall Height turned off.
 - **Withheld depth in stages**: a depth provider may return several meshes drawn in order, each clearing
   areas first (pf1-cover-and-sight's umbras on raised floors). See API.md, *Withheld regions*.
 - **`api.lights.isLit(item)` and `api.lights.isLightItem(item)`**: whether an item is burning now,

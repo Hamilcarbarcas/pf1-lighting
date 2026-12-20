@@ -61,10 +61,10 @@
  *
  * ## Duck-typing a Region
  *
- * `RegionMesh` wants a Region placeable; these are bare polygons. It reads five things, and a
- * missing one throws inside PIXI's render loop — once per frame, blacking the canvas out rather
- * than producing an attributable error. Enumerated in {@link regionStub} rather than discovered,
- * after two were found one crash at a time during the spike.
+ * `RegionMesh` wants a Region placeable; these are bare polygons. On a plain `PIXI.Geometry` it
+ * takes bounds and hit tests from the vertex buffer itself, so the stub needs only three things, and
+ * a missing one throws inside PIXI's render loop — once per frame, blacking the canvas out rather
+ * than producing an attributable error. Enumerated in {@link regionStub}.
  */
 
 import { MODEL_MESH, MODULE_ID } from "../constants.mjs";
@@ -648,13 +648,13 @@ export function refreshFilters() {
  *
  * | Property | Read by |
  * | --- | --- |
- * | `geometry` | ctor `refCount`, `_render` bind (`regions/mesh.mjs:22`, `:180`, `:213`) |
- * | `bounds` | `_calculateBounds` (`:192`) |
- * | `document.elevation` | `AbstractDarknessLevelRegionShader#_preRender` (`adjust-darkness-level.mjs:57`) |
- * | `document.polygonTree` | `containsPoint` (`:204`) |
+ * | `geometry` | ctor `refCount`, `_render` bind (`regions/mesh.mjs:26`, `:219-221`) |
+ * | `document.elevation` | `AbstractDarknessLevelRegionShader#_preRender` (`adjust-darkness-level.mjs:59`) |
  * | `document.testPoint` | `EffectsCanvasGroup#getDarknessLevel` (`effects.mjs:394`) |
  *
- * The two `testPoint`s answer `false` while the entry is parked, so
+ * `bounds` and `containsPoint` come from the geometry's buffers (`regions/mesh.mjs:237-263`), and
+ * `_updateBuffers` is called only on a `RegionGeometry`. `testPoint` answers `false` while the entry
+ * is parked, so
  * `canvas.effects.getDarknessLevel()` never reports a level from a mesh that is not drawing.
  */
 function regionStub(entry) {
@@ -667,10 +667,8 @@ function regionStub(entry) {
 
   return {
     geometry: entry.geometry,
-    bounds: entry.bounds,
     document: {
       testPoint: inside,
-      polygonTree: { testPoint: inside },
 
       // Required; its absence throws once per frame, since `_preRender` destructures it unguarded.
       // A getter, because the pool reuses an entry as sky or ground from one paint to the next. Was
@@ -727,7 +725,7 @@ function setGeometry(entry, outer, holes) {
   entry.geometry.getIndex().update(new Uint32Array(indices));
 
   entry.bounds.copyFrom(outer.getBounds());
-  // `_calculateBounds` reads `region.bounds`, which PIXI has no way to know just changed.
+  // `_calculateBounds` reads the vertex buffer, which PIXI has no way to know just changed.
   entry.dl._boundsID++;
   entry.il._boundsID++;
 }
@@ -735,31 +733,6 @@ function setGeometry(entry, outer, holes) {
 /* -------------------------------------------- */
 /*  Pool                                        */
 /* -------------------------------------------- */
-
-/**
- * Keep wall-height's region handling off this module's meshes. §9.14.
- *
- * `processRegions` shows a region mesh only when the viewer's eye is inside its elevation band. These
- * meshes borrow that band for the roof test, and a light's is its exact elevation, so they would all
- * vanish except at an eye of exactly that height. Real regions are left to it.
- */
-export function guardWallHeight() {
-  const wallHeight = globalThis.WallHeight;
-  const original = wallHeight?.processRegions;
-  if (typeof original !== "function") return;
-  wallHeight.processRegions = function (...args) {
-    const containers = [canvas.effects?.illumination?.darknessLevelMeshes, canvas.visibility?.vision?.light?.global?.meshes];
-    const kept = [];
-    for (const container of containers) {
-      for (const mesh of container?.children ?? []) if (mesh[MODEL_MESH]) kept.push([mesh, mesh.visible]);
-    }
-    try {
-      return original.apply(this, args);
-    } finally {
-      for (const [mesh, visible] of kept) mesh.visible = visible;
-    }
-  };
-}
 
 function meshClass() {
   const regions = foundry.canvas.placeables?.regions ?? foundry.canvas.regions;
@@ -791,9 +764,6 @@ function create(index) {
   geometry.addIndex(new PIXI.Buffer(new Uint32Array(0), false, true));
   // `RegionMesh` manages this and disposes the geometry when it reaches zero.
   geometry.refCount = 0;
-  // Foundry's own `RegionGeometry` defines this; PIXI does not, and `_render` calls it
-  // unconditionally. These buffers are uploaded by PIXI's own dirty tracking, so it is a no-op.
-  geometry._updateBuffers = () => {};
 
   const entry = {
     active: false,
@@ -1168,7 +1138,7 @@ export function meshAt(x, y) {
     // What the meshes claim.
     claims,
     // What the JS query answers — `effects.mjs:391-396`.
-    queried: canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: 0 }),
+    queried: canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: GROUND_ELEVATION.top }),
     // What the shaders actually sample. Disagreeing with `queried` is the finding.
     pixel,
     sceneDarkness: canvas.environment?.darknessLevel ?? null,
@@ -1285,7 +1255,7 @@ export function status(x, y) {
     sceneDarkness: canvas?.environment?.darknessLevel ?? null,
     // What Foundry itself reports at the point — the read-back that proves the texture took.
     sampled: canvas?.ready
-      ? canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: 0 })
+      ? canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: GROUND_ELEVATION.top })
       : null,
   };
   console.error(`${MODULE_ID} | darkness texture`, report);

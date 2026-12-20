@@ -5,8 +5,9 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
 **Manifest URL:** `https://github.com/Hamilcarbarcas/pf1-lighting/releases/latest/download/module.json`
 
 ## Requirements
-- Foundry VTT v13
-- PF1e system v11.10
+- Foundry VTT v14
+- PF1e system v12.0
+- [PF1 Cover and Sight](https://github.com/Hamilcarbarcas/pf1-cover-and-sight), optional: supplies wall and token heights
 
 ## Contents
 
@@ -219,8 +220,12 @@ they will not be replaced or updated when the mod updates.
 Token or object based lighting that can be driven by light producing items in a token's inventory.
 These settings do not interfere with any configuration in the token's settings.
 
-With **Wall Height** installed, a light effect on a token shines from the token's height, so walls
-lower than the token don't block it.
+With **PF1 Cover and Sight** installed, a light effect on a token shines from the token's height, so
+walls lower than the token don't block it.
+
+PF1's torches, candles and lanterns carry their own effect that lights the token while equipped. When
+one of the items this module recognizes is added to an actor, that effect is removed, so the token
+light button is the only thing that lights it.
 
 ### The token light button
 
@@ -508,8 +513,8 @@ configuration sheet for the selected preset, so a preset can hold everything a p
 radii, angle, rotation, colour, animation, and every advanced option - alongside this module's own
 **Lighting Configuration** section.
 
-Position fields are hidden, since a preset is not anywhere: coordinates and elevation, and the
-elevation row Wall Height adds when it is installed.
+Fields that belong to one placed light are hidden, since a preset is not anywhere: coordinates,
+elevation, name, levels and lock.
 
 Changes made in that sheet are held in the preset window and are only written when you press
 **Save** there.
@@ -573,6 +578,12 @@ and how desaturation is applied.
 that patch detection modes, replace vision or light source classes, draw their own lighting layer, 
 or manipulate the darkness level directly.
 
+**Scene levels:** lighting is correct within the level being viewed. Light does not pass between
+levels, and a light effect only shines while its token, tile or region is on a level in view.
+
+**Shared fog of war is not supported.** It would mark as explored the areas that darkness hides from
+one token. The GM is warned once per session when a scene uses it.
+
 # Performance
 
 **Light spill can be an expensive feature.** It uses a flood-fill algorithm across an interior region's 
@@ -595,6 +606,9 @@ only matters for determining the accuracy of lighting lines along walls and othe
 ![Light Spill at 25 Pixels](assets/spill-25-pixel.png)
 
 ![Light Spill at 5 Pixels](assets/spill-5-pixel.png)
+
+**A moving darkness effect** (a token carrying *darkness*) re-sweeps every light on the scene each time
+it steps, since the lights have to be cut against its new edge. A moving light effect does not.
 
 **Dragging many tokens at once as a GM with token vision on** can be another slowdown point. A token's
 vision model is re-calculated repeatedly as it moves across the scene, and with several tokens it

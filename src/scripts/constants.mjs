@@ -1,4 +1,5 @@
 import { TIER } from "./model/tiers.mjs";
+import { edgeBounds } from "./heights.mjs";
 
 export const MODULE_ID = "pf1-lighting";
 
@@ -72,6 +73,18 @@ export const CLIP = "pf1LightingClip";
  */
 export const CLIP_HOLES = "pf1LightingClipHoles";
 export const RENDER_HOLES = "pf1LightingRenderHoles";
+
+/**
+ * What darkness took from a light, `{rings, outline}` from `field.compute`: the ground its coloration
+ * fades into past the cut. See `render/cut-feather.mjs`.
+ */
+export const CLIP_BITE = "pf1LightingClipBite";
+
+/**
+ * On a drawn darkness source, the polygons of the other drawn darkness pieces: its violet fades at
+ * its edge except where one of them carries on. Absent, its mesh is core's.
+ */
+export const DARK_FADE = "pf1LightingDarkFade";
 
 /**
  * A per-source Foundry lighting level, overriding the class default.
@@ -187,9 +200,9 @@ export const HARD_EDGES = "pf1LightingHardEdges";
  * predicate has no way to express, and reading it as open would let daylight through two walls.
  */
 export function passesLight(edge) {
-  const light = edge?.light ?? CONST.WALL_SENSE_TYPES.NONE;
-  if (light === CONST.WALL_SENSE_TYPES.NONE) return true;
-  if (light < CONST.WALL_SENSE_TYPES.PROXIMITY) return false;
+  const light = edge?.light ?? CONST.EDGE_SENSE_TYPES.NONE;
+  if (light === CONST.EDGE_SENSE_TYPES.NONE) return true;
+  if (light < CONST.EDGE_SENSE_TYPES.PROXIMITY) return false;
   return Number(edge?.threshold?.light) > 0;
 }
 
@@ -208,11 +221,12 @@ export function passesLight(edge) {
  */
 export const isRaisedSurfaceSide = (edge) => Boolean(edge?.object?.tile);
 
-/** A raised surface's top in scene units: the stand-in's stored top (wall-height's flag), else the tile's elevation. */
+/** A raised surface's top in scene units: the stand-in's stored top, else the tile's elevation. */
 function raisedSurfaceTop(edge) {
-  const owner = edge.object;
-  const top = owner.document?.flags?.["wall-height"]?.top ?? owner.tile?.document?.elevation;
-  return top === null || top === undefined ? NaN : Number(top);
+  const top = edgeBounds(edge).top;
+  if (Number.isFinite(top)) return top;
+  const elevation = edge.object.tile?.document?.elevation;
+  return elevation === null || elevation === undefined ? NaN : Number(elevation);
 }
 
 /**

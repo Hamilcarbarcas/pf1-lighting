@@ -355,6 +355,31 @@ export const RAW_BLIND = Symbol("pf1LightingRawBlind");
  * @param {object} source - The vision source this record belongs to
  * @returns {Record<string, boolean>}
  */
+/**
+ * Set while a non-sight sense runs core's `_canDetect`, which fails every mode with walls whose
+ * source is blinded by darkness (`detection-mode.mjs:106-109`). Blindsight and tremorsense are not
+ * sight; a darkness is nothing to them. See `vision/detection.mjs` `NonSightMixin`.
+ */
+let darknessBlindnessMasked = false;
+
+/**
+ * Run `fn` with every vision source reporting itself not blinded by darkness. Synchronous, and
+ * restored in `finally`.
+ *
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withoutDarknessBlindness(fn) {
+  const previous = darknessBlindnessMasked;
+  darknessBlindnessMasked = true;
+  try {
+    return fn();
+  } finally {
+    darknessBlindnessMasked = previous;
+  }
+}
+
 function createBlindedRecord(source) {
   let raw = false;
   let rawBlind = false;
@@ -364,6 +389,7 @@ function createBlindedRecord(source) {
     enumerable: true,
     configurable: true,
     get: () => {
+      if (darknessBlindnessMasked) return false;
       if (!isNativeSuppressionDisabled()) return raw;
       return visionModel?.blinds?.(source) === true;
     },

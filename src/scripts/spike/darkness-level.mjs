@@ -33,6 +33,7 @@
  */
 
 import { MODULE_ID } from "../constants.mjs";
+import { groundElevation } from "../render/darkness-shaders.mjs";
 
 /** Meshes this spike owns, by id, so it can clean up after itself. */
 const drawn = new Map();
@@ -215,7 +216,7 @@ export function bands(levels = [0, 0.25, 0.5, 0.75, 1]) {
 /** What darkness level does Foundry itself report at a point? Confirms the texture took. */
 export function sample(x, y) {
   const point = x === undefined ? canvas.mousePosition : { x, y };
-  const level = canvas.effects.getDarknessLevel({ ...point, elevation: 0 });
+  const level = canvas.effects.getDarknessLevel({ ...point, elevation: groundElevation() });
   console.error(`${MODULE_ID} | darkness level at`, point, "=", level);
   return level;
 }

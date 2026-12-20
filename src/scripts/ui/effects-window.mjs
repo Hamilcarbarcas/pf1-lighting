@@ -27,7 +27,7 @@
  * ## Live, without a hook per row
  *
  * Records live in anchor flags, so any change to one fires `updateToken` / `updateTile` /
- * `updateMeasuredTemplate` on every client. The window re-renders from those three while it is open
+ * `updateRegion` on every client. The window re-renders from those three while it is open
  * and unsubscribes on close, which is what keeps a row that another GM just cleared from staying on
  * screen as a button that does nothing.
  */
@@ -251,7 +251,7 @@ ${this.#footer(orphans)}`;
     for (const hook of EffectsWindow.#HOOKS) Hooks.off(hook, this.#onDocChange);
   }
 
-  static #HOOKS = ["updateToken", "updateTile", "updateMeasuredTemplate", "updateWorldTime"];
+  static #HOOKS = ["updateToken", "updateTile", "updateRegion", "updateWorldTime"];
 
   /* -------------------------------------------- */
   /*  Actions                                     */
@@ -315,9 +315,9 @@ export function registerSceneControls() {
 
     lighting.tools.pf1LightingEffects = {
       name: "pf1LightingEffects",
-      // After the four tier buttons (`ui/scene-config` takes 2–5) and before core's reset and
-      // clear, which that module renumbers to 6 and 7.
-      order: 5.5,
+      // After the four tier buttons (`ui/scene-config` takes 3–6) and before core's reset, which
+      // that module renumbers to 7.
+      order: 6.5,
       title: "PF1LIGHTING.Effects.Control",
       icon: "fa-solid fa-lightbulb",
       button: true,

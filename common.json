@@ -5,6 +5,7 @@
   },
   "files": [
     "sheet/collapse.mjs",
+    "sheet/inject.mjs",
     "sheet/kit.css"
   ]
 }

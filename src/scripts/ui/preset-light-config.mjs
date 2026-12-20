@@ -34,9 +34,7 @@
  * **Anything not harvested is hidden.** A control that submits into nothing is worse than an absent
  * one: it invites a GM to set a value that silently evaporates. So the placement fields go —
  * coordinates and elevation are properties of a light *somewhere*, not of the kind of light this is
- * — along with Wall Height's two injections, which are the same thing by another name
- * (`wall-height.js:137-170`: a `levels.rangeTop` elevation row and an `advancedLighting` flag, both
- * meaningless without a position).
+ * — along with v14's name, levels and lock, all of which belong to one placed light.
  *
  * Rotation, angle and walls stay, at Hamilcarbarcas's direction (2026-08-30): they say what kind of
  * light this is rather than where it is, and keeping them here is what lets §12.8's item table carry
@@ -62,10 +60,10 @@ const HIDDEN_FIELDS = [
   '[name="x"]',
   '[name="y"]',
   '[name="elevation"]',
-  // Wall Height, when present. Its elevation row is a sibling of the coordinates group rather than
-  // inside it, so hiding the group above does not take it with it.
-  '[name="flags.levels.rangeTop"]',
-  '[name="flags.wall-height.advancedLighting"]',
+  // v14's AmbientLightConfig adds these; a preset is not placed, so none of them means anything.
+  '[name="name"]',
+  '[name="levels"]',
+  '[name="locked"]',
 ];
 
 /**

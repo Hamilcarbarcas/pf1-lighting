@@ -171,7 +171,7 @@ export function unseenDimming() {
  * right now. Flattening the two would lose real information.
  *
  * A targeted substitution rather than a copy of the whole program — the opposite of
- * {@link applyFilterPatch}'s choice — because `fragmentShader` is a method here rather than a static
+ * {@link applyFilterPatch}'s choice — because `_createFragmentShader` is a method here rather than a static
  * template. Copying it would mean reproducing both option branches and re-deriving them on every
  * Foundry release, while substituting into its output inherits whatever core does. The match is
  * checked and reported, so a version bump moving the literal shows up in {@link status} rather than
@@ -186,19 +186,29 @@ export function applyFowPatch() {
   CONFIG.Canvas.visibilityFilter = class extends Base {
     static [FOW_MARK] = true;
 
-    static defaultUniforms = {
-      ...Base.defaultUniforms,
-      pf1ExploredAlpha: 0.2,
-      pf1HasObstructed: false,
-      pf1ObstructedMemory: 0.5,
-      pf1HasFeather: false,
-      pf1FeatherTexture: PIXI.Texture.EMPTY,
-      pf1ObstructedTexture: PIXI.Texture.EMPTY,
-      pf1Grey: 0,
-      pf1GreyLevels: [2 / 3, 1],
-      pf1GreyFlat: 0,
-      pf1LevelTexture: PIXI.Texture.EMPTY,
-    };
+    /**
+     * A getter, as core's is: core returns fresh objects (a matrix) for each filter.
+     *
+     * Textures default to `null`, as core's own `visionTexture` does, and `apply` fills them every
+     * frame. Not `PIXI.Texture.EMPTY`: the masking filter's `create` spreads the defaults into the
+     * update and merges it back over them, and v14's `mergeObject` recurses into any class instance
+     * found on both sides, so a texture there is walked into and the effects group fails to draw.
+     */
+    static get defaultUniforms() {
+      return {
+        ...super.defaultUniforms,
+        pf1ExploredAlpha: 0.2,
+        pf1HasObstructed: false,
+        pf1ObstructedMemory: 0.5,
+        pf1HasFeather: false,
+        pf1FeatherTexture: null,
+        pf1ObstructedTexture: null,
+        pf1Grey: 0,
+        pf1GreyLevels: [2 / 3, 1],
+        pf1GreyFlat: 0,
+        pf1LevelTexture: null,
+      };
+    }
 
     /** Whether the substitution took, for {@link status}. */
     static pf1Matched = null;
@@ -211,8 +221,8 @@ export function applyFowPatch() {
 
 
     /** @override */
-    static fragmentShader(options = {}) {
-      const source = super.fragmentShader(options);
+    static _createFragmentShader(options = {}) {
+      const source = super._createFragmentShader(options);
       // The persistent-vision variant has no explored branch, so a miss there is correct rather
       // than a breakage — only report one when the branch is present.
       const expected = source.includes("exploredColor");
@@ -454,14 +464,17 @@ export function applyFilterPatch() {
   CONFIG.Canvas.visualEffectsMaskingFilter = class extends Base {
     static [FILTER_MARK] = true;
 
-    static defaultUniforms = {
-      ...Base.defaultUniforms,
-      pf1SceneDarkness: 0,
-      pf1HasObstructed: false,
-      pf1ObstructedTexture: PIXI.Texture.EMPTY,
-      pf1HasFeather: false,
-      pf1FeatherTexture: PIXI.Texture.EMPTY,
-    };
+    static get defaultUniforms() {
+      return {
+        ...super.defaultUniforms,
+        pf1SceneDarkness: 0,
+        pf1HasObstructed: false,
+        // `null`, filled by `apply`: see the note on the darkness mask's defaults above.
+        pf1ObstructedTexture: null,
+        pf1HasFeather: false,
+        pf1FeatherTexture: null,
+      };
+    }
 
     static fragmentHeader = `
     varying vec2 vTextureCoord;

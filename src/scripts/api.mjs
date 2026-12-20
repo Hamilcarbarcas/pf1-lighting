@@ -410,7 +410,8 @@ function modesSeeing(source, observed, point, { tolerance } = {}) {
 
   // `tolerance` undefined keeps core's own default (2 px); `perceive` and `perceivedAlong` pass a
   // token's own (a quarter of its smaller side), as `Token#isVisible` does.
-  const config = visibility._createVisibilityTestConfig(point, { object: observed, tolerance });
+  // An array: v14 reads `points.at(0)` for the test elevation.
+  const config = visibility._createVisibilityTestConfig([point], { object: observed, tolerance });
   const modes = CONFIG.Canvas.detectionModes ?? {};
   const doc = source?.object?.document;
 
@@ -425,8 +426,9 @@ function modesSeeing(source, observed, point, { tolerance } = {}) {
     }
 
     if (source && doc) {
+      // Keyed by id on v14 (`common/documents/token.mjs:102`); `vision/senses.mjs` keys PF1's array.
       const run = (id) => {
-        const mode = doc.detectionModes?.find((m) => m.id === id);
+        const mode = doc.detectionModes?.[id];
         if (!mode || !mode.enabled) return;
         const impl = modes[id];
         if (!impl) return;
@@ -441,9 +443,9 @@ function modesSeeing(source, observed, point, { tolerance } = {}) {
         run("lightPerception");
       }
       if (observed instanceof CONFIG.Token.objectClass) {
-        for (const mode of doc.detectionModes ?? []) {
-          if (mode.id === "basicSight" || mode.id === "lightPerception") continue;
-          run(mode.id);
+        for (const id of Object.keys(doc.detectionModes ?? {})) {
+          if (id === "basicSight" || id === "lightPerception") continue;
+          run(id);
         }
       }
     }
@@ -543,17 +545,34 @@ function record(observer, source, target, sample, { lean = false, needTier } = {
     lightIndependent: lightIndependenceOf(reason),
     blinded: source?.isBlinded === true,
     distance: distance === null ? null : +distance.toFixed(2),
-    losBlocked:
-      !lean && from && point
-        ? CONFIG.Canvas.polygonBackends.sight.testCollision(from, point, {
-            type: "sight",
-            mode: "any",
-          }) === true
-        : null,
+    losBlocked: !lean && from && point ? sightBlocked(source, from, point, target) : null,
     // No live vision source: the canvas is not drawing for this observer, so the answer came from
     // a source built for the question. The expensive path.
     ephemeral: !observer?.vision,
   };
+}
+
+/**
+ * Whether walls (or surfaces) stand between an observer and a point.
+ *
+ * @remarks
+ * Through core's own detection test when there is a vision source, so the levels the ray crosses
+ * and the surfaces between them count (`detection-mode.mjs:211`), as they do for every detection
+ * mode. Without one, a plain sweep test on the viewed level from the observer's position.
+ *
+ * @param {PointVisionSource|null} source
+ * @param {{x: number, y: number, elevation: number}} from
+ * @param {{x: number, y: number, elevation: number}} point
+ * @param {Token|object} target
+ * @returns {boolean}
+ */
+function sightBlocked(source, from, point, target) {
+  if (source?.level) {
+    const level = canvas.scene?.levels?.get(tokenOf(target)?.document?.level) ?? source.level;
+    const test = { point: { x: point.x, y: point.y, elevation: point.elevation ?? 0 }, level };
+    return foundry.canvas.perception.DetectionMode._testCollision(source, test, { type: "sight" }) === true;
+  }
+  return CONFIG.Canvas.polygonBackends.sight.testCollision(from, point, { type: "sight", mode: "any" }) === true;
 }
 
 /**

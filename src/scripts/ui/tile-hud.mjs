@@ -134,8 +134,7 @@ function inject(hud, html) {
 
 /** Re-apply, or put out, a light lit from a configuration that just changed. Active GM only. */
 async function follow(doc, changed) {
-  if (!foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${tileLight.EMITS_FLAG}`) &&
-      !foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.-=${tileLight.EMITS_FLAG}`)) return;
+  if (!foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${tileLight.EMITS_FLAG}`)) return;
   if (!isWriter() || !litBy(doc)?.configured) return;
   const effect = tileLight.effectFor(doc, { id: HUD_ID });
   if (effect) await companion.apply(doc, effect);

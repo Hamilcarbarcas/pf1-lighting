@@ -391,10 +391,44 @@ export async function douse(anchorDoc, record, worldTime = game.time?.worldTime 
 
 /* -------------------------------------------- */
 
+/** Is this embedded effect nothing but a token light? */
+function isTokenLightOnly(effect) {
+  const changes = effect?.system?.changes ?? [];
+  return changes.length > 0 && changes.every((c) => String(c?.key ?? "").startsWith("token.light."));
+}
+
+/**
+ * Drop PF1's own light effect from a light source this module manages, as it reaches an actor.
+ *
+ * @remarks
+ * Decision LT-2. PF1 v12's torches, candles and lanterns carry an Active Effect on `token.light.*`
+ * that lights the token whenever the item is equipped: no fuel, one light per token, no magical
+ * light or darkness. Next to this module's light it would show a torch burning while the HUD button
+ * says it is out. Only an effect whose changes are **all** `token.light.*` goes; anything else on
+ * the item stays, and an item this module does not manage keeps its effect (LT-3).
+ *
+ * `preCreateItem` runs on the creating client only, before the write, so the effect never reaches
+ * the database. Torches already on actors from a v13 world never had the effect.
+ */
+function stripSystemLight(item) {
+  if (item.parent?.documentName !== "Actor" || !resolve(item)) return;
+  const effects = item._source.effects ?? [];
+  const kept = effects.filter((effect) => !isTokenLightOnly(effect));
+  if (kept.length !== effects.length) item.updateSource({ effects: kept });
+}
+
 export function registerHooks() {
   // The hook's own `worldTime`, for `model/companion.sweep`'s reason: time updates are async and
   // nothing awaits a hook, so the global can still hold the previous value here.
   Hooks.on("updateWorldTime", (worldTime) => {
     burn(worldTime).catch((error) => console.error(`${MODULE_ID} | fuel sweep failed`, error));
+  });
+
+  Hooks.on("preCreateItem", (item) => {
+    try {
+      stripSystemLight(item);
+    } catch (error) {
+      console.error(`${MODULE_ID} | light effect cleanup failed`, error);
+    }
   });
 }

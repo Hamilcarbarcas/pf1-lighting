@@ -111,7 +111,13 @@ export function withDesaturation(Base) {
   if (!Base) return Base;
   if (wrapped.has(Base)) return wrapped.get(Base);
 
-  const source = Base.fragmentShader;
+  // Built once here only to check that the substitution has something to bite on.
+  let source;
+  try {
+    source = Base._createFragmentShader();
+  } catch {
+    source = null;
+  }
 
   // If the substitution has nothing to bite on, leave the class alone rather than shipping a shader
   // that fails to compile. A future Foundry rewriting `FRAGMENT_END` should degrade to colour
@@ -125,9 +131,14 @@ export function withDesaturation(Base) {
   }
 
   const Wrapped = class extends Base {
-    static fragmentShader = source.replace(FRAGMENT_END, `${DESATURATE}${FRAGMENT_END}`);
+    /** @override */
+    static _createFragmentShader(options) {
+      return super._createFragmentShader(options).replace(FRAGMENT_END, `${DESATURATE}${FRAGMENT_END}`);
+    }
 
-    static defaultUniforms = { ...Base.defaultUniforms, saturation: 0 };
+    static get defaultUniforms() {
+      return { ...super.defaultUniforms, saturation: 0 };
+    }
   };
 
   Object.defineProperty(Wrapped, "name", { value: `PF1Lighting${Base.name}` });

@@ -536,7 +536,10 @@ function defineClasses() {
   const MaskFilter = globalThis.foundry?.canvas?.rendering?.filters?.AbstractBaseMaskFilter;
   if (!MaskFilter) return false;
   FeatherSourceFilter ??= class ObstructedFeatherSource extends MaskFilter {
-    static fragmentShader = FEATHER_SOURCE;
+    /** @override */
+    static _createFragmentShader() {
+      return FEATHER_SOURCE;
+    }
 
     static defaultUniforms = { obstructedTexture: PIXI.Texture.EMPTY, visionTexture: PIXI.Texture.EMPTY };
 

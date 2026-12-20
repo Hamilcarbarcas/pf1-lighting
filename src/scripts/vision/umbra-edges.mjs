@@ -34,7 +34,11 @@ import { castsUmbra } from "../model/contest.mjs";
 /** Every edge this module owns is keyed under this, so reconciliation never touches a wall. */
 const EDGE_PREFIX = `${MODULE_ID}.umbra`;
 
-/** Ids currently registered in `canvas.edges`. */
+/**
+ * Ids currently registered in `canvas.edges`, the viewed level's edges. Edges belong to a Level and
+ * outlive a canvas draw on v14, so these are removed at teardown, while `canvas.edges` still points
+ * at the old level, and forgotten when core rebuilds the scene's edges itself (`initializeEdges`).
+ */
 let owned = new Set();
 
 /** The field object the current edges were derived from. */
@@ -111,7 +115,7 @@ export function clear() {
  * @returns {object|null} stats, or null if nothing was done
  */
 export function sync({ force = false } = {}) {
-  if (!canvas?.ready || !canvas.edges) return null;
+  if (!canvas?.ready || !canvas.edges || !canvas.scene?.initializedEdges) return null;
 
   const current = field.get();
   if (!force && current === lastField) return lastStats;
@@ -150,16 +154,19 @@ export function sync({ force = false } = {}) {
             { x: bx, y: by },
             {
               id,
-              type: "darkness",
+              // Core's type for edges a source makes: sight, light and darkness sweeps include it at
+              // their priority, and drop any type they do not know (`clockwise-sweep.mjs:162-174`).
+              type: "source",
               // Light must pass straight through, or the model loses the unsuppressed baseline the
               // contest is computed from — §4.1.1 path 1, the original reason darkness edges were
-              // disabled at all.
-              light: CONST.WALL_SENSE_TYPES.NONE,
-              sight: CONST.WALL_SENSE_TYPES.NORMAL,
+              // disabled at all. Darkness too: a darkness sweep must not stop at another's umbra.
+              light: CONST.EDGE_SENSE_TYPES.NONE,
+              darkness: CONST.EDGE_SENSE_TYPES.NONE,
+              sight: CONST.EDGE_SENSE_TYPES.NORMAL,
               // Bidirectional. One-directional edges are ignored facing away from the origin
               // (`clockwise-sweep.mjs:250-253`), silently deleting the 360° umbra an observer
               // standing inside a darkness must have (§4.3).
-              direction: CONST.WALL_DIRECTIONS.BOTH,
+              direction: CONST.EDGE_DIRECTIONS.BOTH,
               priority: rank,
             }
           )
@@ -227,4 +234,12 @@ export function registerHooks() {
   }
 
   Hooks.on("canvasTearDown", () => clear());
+
+  // Core cleared every level's edges, ours included: forget the ids and put them back once.
+  Hooks.on("initializeEdges", (scene) => {
+    if (scene !== canvas?.scene) return;
+    owned = new Set();
+    lastField = null;
+    schedule();
+  });
 }

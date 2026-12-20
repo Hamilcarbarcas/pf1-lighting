@@ -93,8 +93,22 @@ export const SKY_SORT = 7;
  * The field is planar (§3.6), so everything it derives sits at ground. A fully faded roof writes no
  * `g` and passes the ground band again, which is what lets the room show through while a token
  * stands under it.
+ *
+ * Ground is the viewed level's floor (`Level#elevation.base`), read each time the band is: the
+ * shaders map it at draw time, so a level switch needs no rebuild.
  */
-export const GROUND_ELEVATION = Object.freeze({ bottom: -Infinity, top: 0 });
+export const GROUND_ELEVATION = Object.freeze({
+  bottom: -Infinity,
+  get top() {
+    return groundElevation();
+  },
+});
+
+/** The viewed level's floor: its bottom, or the lower of its top and 0 when it has none. */
+export function groundElevation() {
+  const base = canvas?.level?.elevation?.base;
+  return Number.isFinite(base) ? base : 0;
+}
 
 /** The sky's band: outdoors, so it reaches every roof. */
 export const SKY_ELEVATION = Object.freeze({ bottom: -Infinity, top: Infinity });
@@ -201,8 +215,9 @@ function build() {
    */
   class GradientDarknessRegionShader extends Adjust {
     /** @override */
-    static vertexShader = `
-    precision ${PIXI.settings.PRECISION_VERTEX} float;
+    static _createVertexShader() {
+      return `
+    precision ${PIXI.Program.defaultVertexPrecision} float;
 
     attribute vec2 aVertexPosition;
     attribute float aLevel;
@@ -221,10 +236,12 @@ function build() {
       gl_Position = vec4((projectionMatrix * tPos).xy, 0.0, 1.0);
     }
   `;
+    }
 
     /** @override */
-    static fragmentShader = `
-    precision ${PIXI.settings.PRECISION_FRAGMENT} float;
+    static _createFragmentShader() {
+      return `
+    precision ${PIXI.Program.defaultFragmentPrecision} float;
 
     uniform sampler2D depthTexture;
     uniform float top;
@@ -236,7 +253,8 @@ function build() {
 
     void main() {
       vec2 depthColor = texture2D(depthTexture, vScreenCoord).rg;
-      float depth = step(depthColor.g, top) * step(bottom, (254.5 / 255.0) - depthColor.r);
+      // Core's depth test (adjust-darkness-level.mjs), half a step of tolerance on the roof.
+      float depth = step(depthColor.g - (0.5 / 255.0), top) * step(bottom, (254.5 / 255.0) - depthColor.r);
       // Discarded, not multiplied by zero as core does. Light and halo meshes blend MIN_COLOR, and
       // min(0, dst) is 0, the brightest level: a fragment the roof test rejected painted the roof at
       // full brightness (§6.2.12).
@@ -244,6 +262,7 @@ function build() {
       gl_FragColor = vec4(clamp(vLevel, 0.0, 1.0), 0.0, 0.0, 1.0) * tintAlpha;
     }
   `;
+    }
 
     /** Where this mesh sits in the container's sort — see the header's ladder. */
     sortLevel = GRADIENT_SORT;
@@ -279,8 +298,9 @@ function build() {
   const Illumination = shaders.IlluminationDarknessLevelRegionShader;
   class RoofAwareIlluminationShader extends Illumination {
     /** @override */
-    static fragmentShader = `
-    precision ${PIXI.settings.PRECISION_FRAGMENT} float;
+    static _createFragmentShader() {
+      return `
+    precision ${PIXI.Program.defaultFragmentPrecision} float;
 
     uniform sampler2D depthTexture;
     uniform float top;
@@ -294,10 +314,11 @@ function build() {
       vec2 depthColor = texture2D(depthTexture, vScreenCoord).rg;
       float depth = roofOnly
         ? step(ground + (0.5 / 255.0), depthColor.g)
-        : step(depthColor.g, top) * step(bottom, (254.5 / 255.0) - depthColor.r);
+        : step(depthColor.g - (0.5 / 255.0), top) * step(bottom, (254.5 / 255.0) - depthColor.r);
       gl_FragColor = vec4(1.0) * tintAlpha * depth;
     }
   `;
+    }
 
     /** @override */
     static defaultUniforms = {
@@ -328,9 +349,8 @@ function build() {
  * The shader classes, built on first use.
  *
  * @remarks
- * Lazy because every program interpolates `PIXI.settings.PRECISION_*` at class-definition time and
- * this module is imported at `init`, before Foundry has configured PIXI. Core's own shaders get
- * away with it by living in the client bundle, which loads later.
+ * Lazy because the core classes they extend are looked up on `foundry.canvas`, and building them at
+ * import would tie this module's load order to the canvas namespace being populated.
  *
  * @returns {{sortable: Function, gradient: Function, illumination: Function}|null}
  */

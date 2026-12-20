@@ -98,7 +98,7 @@ let lastStats = null;
  * Everything `RegionMesh` and the gradient shader read off a Region.
  *
  * @remarks
- * The same five properties `darkness-texture.regionStub` enumerates, listed again rather than shared
+ * The same three properties `darkness-texture.regionStub` enumerates, listed again rather than shared
  * for the reason that file gives: a missing one throws inside PIXI's render loop, once per frame,
  * blacking the canvas out instead of producing an attributable error. Two differences: `testPoint`
  * answers from the ramp's outline rather than a cell's rings, and `elevation` is per ramp: a light
@@ -110,10 +110,8 @@ function regionStub(entry) {
 
   return {
     geometry: entry.geometry,
-    bounds: entry.bounds,
     document: {
       testPoint: inside,
-      polygonTree: { testPoint: inside },
       get elevation() {
         return entry.elevation;
       },
@@ -138,9 +136,6 @@ function create(index) {
   geometry.addAttribute("aLevel", new PIXI.Buffer(new Float32Array(0), false, false), 1);
   geometry.addIndex(new PIXI.Buffer(new Uint32Array(0), false, true));
   geometry.refCount = 0;
-  // Foundry's own `RegionGeometry` defines this and `_render` calls it unconditionally; PIXI does
-  // not. These buffers are uploaded by PIXI's dirty tracking, so it is a no-op.
-  geometry._updateBuffers = () => {};
 
   const entry = {
     active: false,

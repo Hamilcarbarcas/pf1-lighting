@@ -65,6 +65,12 @@ import * as areas from "./areas.mjs";
  */
 const SCALE = CLIPPER_SCALE;
 
+/**
+ * A lit piece narrower than this on average, in pixels, is a sliver: two darknesses' edges that nearly
+ * meet leave one, a fraction of a pixel wide, where nothing is lit.
+ */
+const SLIVER_WIDTH = 1;
+
 /** Recursion limit for annulus splitting; a shape needing this many cuts is pathological. */
 const MAX_SPLIT_DEPTH = 8;
 
@@ -265,6 +271,30 @@ function splitAnnuli(paths, depth = 0) {
     ...splitAnnuli(intersection(paths, [top]), depth + 1),
     ...splitAnnuli(intersection(paths, [bottom]), depth + 1),
   ];
+}
+
+/**
+ * Paths with each sliver left out, by average width (twice the area over the perimeter). A hole left
+ * out is filled, a piece left out is dropped.
+ *
+ * @remarks
+ * 2026-12-20. A darkness overlapping a deeper darkness inside a torch left the torch a lit piece 0.2px
+ * wide along the deeper darkness's edge, where the darkness's own edge, carved by the deeper one,
+ * came out a hair off it. The piece was drawn as a clone of the torch, and the torch's colour faded
+ * into the darkness from both its sides (`render/cut-feather.mjs`): an orange line under the black,
+ * and the darkness's bite split in two along it.
+ */
+function withoutSlivers(paths) {
+  return paths.filter((path) => {
+    if (path.length < 3) return false;
+    let perimeter = 0;
+    for (let i = 0; i < path.length; i++) {
+      const a = path[i];
+      const b = path[(i + 1) % path.length];
+      perimeter += Math.hypot(b.X - a.X, b.Y - a.Y);
+    }
+    return (2 * Math.abs(ClipperLib.Clipper.Area(path))) / perimeter >= SLIVER_WIDTH * SCALE;
+  });
 }
 
 /** Clipper paths → PIXI polygons, dropping degenerate rings. */
@@ -637,9 +667,45 @@ function stampDomains(cells, domains, sceneTier) {
   if (!domains) return cells;
 
   const out = [];
+  // Each holed ring's domain when the ring lies wholly inside one, else null. See below.
+  //
+  // The ring, holes and all, not its outer boundary: a region inside the hole (a darkness's own
+  // area, say) makes the open-ground domain "the scene less that region", which the outer disc does
+  // not fit inside while the lit ring around it does.
+  const net = (paths) => Math.abs(paths.reduce((sum, p) => sum + ClipperLib.Clipper.Area(p), 0));
+  const homes = new Map();
+  const homeOf = (whole) => {
+    if (homes.has(whole)) return homes.get(whole);
+    let home = null;
+    const ring = [whole.outer, ...whole.holes].map((polygon) => toClipperPath(polygon, SCALE)).filter((p) => p?.length);
+    const full = ring.length ? net(ring) : 0;
+    if (full > 0) {
+      for (const domain of domains.list) {
+        const part = intersection(ring, domain.paths);
+        if (!part.length) continue;
+        if (Math.abs(full - net(part)) <= full * 1e-4) home = domain;
+        break;
+      }
+    }
+    homes.set(whole, home);
+    return home;
+  };
+
   for (const cell of cells) {
     if (cell.kind !== "clip" && cell.kind !== "reduced") {
       out.push(cell);
+      continue;
+    }
+
+    // A piece of a holed ring that lies wholly in one domain keeps its polygon and its `whole`
+    // (2026-12-19). Re-splitting it below rebuilt the same piece with `whole: null`, so on any scene
+    // with an ambient region a darkness inside a light lost §6.2.1's holed drawing: the light was cut
+    // into pieces, and pieces are drawn hard, which showed as a hard rim of the light's colour round
+    // the darkness. The whole ring is tested, not the piece, so every piece of the ring keeps it or
+    // none does, and a ring is never drawn whole over a piece some domain has moved.
+    const home = cell.whole ? homeOf(cell.whole) : null;
+    if (home) {
+      out.push({ ...cell, base: home.tier, baseAmbient: home.ambient !== false, clipped: true });
       continue;
     }
 
@@ -1034,10 +1100,10 @@ export function compute({ filter = true } = {}) {
   const regions = resolveRegions(carved.regions, emitters);
   const cache = new Map();
 
-  const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false) => {
+  const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false, bite = null) => {
     const base = baseFor(emitter, sceneTier);
     for (const { polygon, whole } of sourcePieces(paths)) {
-      cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base });
+      cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base, bite });
     }
   };
 
@@ -1096,7 +1162,14 @@ export function compute({ filter = true } = {}) {
         base: baseFor(emitter, sceneTier),
       });
     } else {
-      emit("clip", difference([path], remove), emitter, null, emitter.emission, undefined, true);
+      const lit = withoutSlivers(difference([path], remove));
+      // What was taken, for the renderer to fade the light's colour into (`render/cut-feather.mjs`).
+      // Shared by every piece. Stated here because nothing later can tell a darkness's cut from a
+      // seam between two ambient areas, where the light goes on. Everything not lit, so a sliver left
+      // out of `lit` is part of it rather than a gap through it.
+      const rings = lit.length ? toPolygons(difference([path], lit)) : [];
+      const bite = rings.length ? { rings, outline: emitter.shape } : null;
+      emit("clip", lit, emitter, null, emitter.emission, undefined, true, bite);
     }
 
     // No second cell for the regions this emitter survives in (2026-08-29). There used to be a

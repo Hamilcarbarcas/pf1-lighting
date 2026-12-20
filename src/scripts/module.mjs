@@ -151,6 +151,7 @@ Hooks.once("init", () => {
   // A light's zones painted at a fixed brightness per tier rather than relative to the ground
   // beneath them (§6.2.9). Registered here, where `_updateCommonUniforms` reads it.
   clip.registerSettings();
+  clip.patchColoration();
   // The step past that: a light's brightness drawn as a region in the same map the ground uses,
   // instead of as Foundry's radial falloff (§7.0 step 6).
   lightRamps.registerSettings();
@@ -252,7 +253,7 @@ Hooks.once("init", () => {
   // rebuilds it.
   // The management window (§12.10), as a button on the Lighting scene controls. Registration order
   // against `sceneConfig.registerSceneControls` does not matter — that one deletes and renumbers
-  // core's tools while this only adds a key, and the two never touch the same entry. `order: 5.5`
+  // core's tools while this only adds a key, and the two never touch the same entry. `order: 6.5`
   // is what places it, after the four tier buttons and before core's reset and clear.
   effectsWindow.registerSceneControls();
   // A region's *shape* changes on `updateRegion` and its *values* on `updateRegionBehavior`,
@@ -365,7 +366,6 @@ Hooks.once("setup", () => {
   // draw.
   llv.applyMixin();
   llv.gatePf1Reinit();
-  darknessTexture.guardWallHeight();
 
   // Must follow `llv.applyMixin()` — both wrap `CONFIG.Token.objectClass`, each guarding on its own
   // static mark, so order decides the chain but not whether both apply.
@@ -386,11 +386,6 @@ Hooks.once("setup", () => {
 Hooks.on("canvasInit", () => {
   suppression.applyMixin();
   clip.applyMixin();
-  // A core oversight rather than one of this module's, though this module is what makes it visible:
-  // a darkness sweep indexes each edge with its own source type, and `darkness` is not one of the
-  // four wall restrictions, so every wall blocks it — windows and open doors included. See
-  // `clip.patchDarknessWalls`.
-  clip.patchDarknessWalls();
 });
 
 Hooks.once("ready", () => {
@@ -674,6 +669,7 @@ Hooks.once("ready", () => {
       // Since §6.4.7 it also reports the wall mask: `sharpWalls: true` with `wall.segments: 0` on
       // a walled scene means every edge reported `light === NONE` and there is nothing to protect.
       blur: fieldBlur.status,
+      cornerBlur: fieldBlur.setCornerPass,
       // §6.4.7 on its own — the walls the blur stops at, and how wide the barrier lines are drawn.
       walls: wallMask.status,
       // §6.4.9 — how many lights' coloration meshes carry which blend. Everything under

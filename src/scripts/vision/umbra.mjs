@@ -333,12 +333,16 @@ export function umbraFor(source) {
   // point a wall hides is already unreachable, so clamping it changes no verdict.
   // `DetectionMode#_testLOS` fails there whatever this returns.
   //
-  // `edgeOptions: {wall: false}` is core's own opt-out — `_determineEdgeTypes` skips any edge type
-  // set `false` (`clockwise-sweep.mjs:97-103`) — so this is configuration, not a patch. The cost is
+  // `edgeTypes: {wall: false}` is core's own opt-out — `_determineEdgeTypes` gives any edge type set
+  // `false` mode 0 (`clockwise-sweep.mjs:116-126`) — so this is configuration, not a patch. The cost is
   // one extra sweep per observer, because `source.los` respects walls and can no longer serve as the
   // base.
+  //
+  // No surface exposure either (`threshold` 0 computes none, `elevated-surface-exposure.mjs:106`): an
+  // umbra is planar, and the exposure would be computed and thrown away on every sweep.
   const base = { ...source._getPolygonConfiguration() };
-  base.edgeOptions = { ...(base.edgeOptions ?? {}), wall: false };
+  base.edgeTypes = { ...(base.edgeTypes ?? {}), wall: false };
+  base.surfaceExposure = {};
 
   // Do not inherit a blindness-collapsed radius; the reason is circular reasoning.
   //

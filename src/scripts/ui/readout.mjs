@@ -29,6 +29,7 @@ import { TIER, tierLabel } from "../model/tiers.mjs";
 import { viewerTier } from "../vision/perception.mjs";
 import { PAINTED_HOOK, unseenAt } from "../render/paint.mjs";
 import { roofAt } from "../render/roofs.mjs";
+import { groundElevation } from "../render/darkness-shaders.mjs";
 
 export const SETTING_ENABLED = "readoutEnabled";
 export const SETTING_DETAIL = "readoutDetail";
@@ -326,7 +327,7 @@ function update() {
     // §6.2.12. The screen shows the roof's light there, not the room's, and so must the chip.
     roof = roofAt(point);
     result = {
-      ...evaluate({ x: point.x, y: point.y, elevation: 0 }, { roof }),
+      ...evaluate({ x: point.x, y: point.y, elevation: groundElevation() }, { roof }),
       point: { ...point, elevation: roof ?? 0 },
     };
   }

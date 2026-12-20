@@ -64,7 +64,7 @@ function editCustom(doc, selected, onSaved) {
         .update(
           {
             [`${PATH}.preset`]: CUSTOM,
-            [`${PATH}.==${tileLight.CUSTOM_KEY}`]: { negative, light, config },
+            [`${PATH}.${tileLight.CUSTOM_KEY}`]: _replace({ negative, light, config }),
           },
           { render: false }
         )
@@ -158,7 +158,7 @@ export function registerHooks() {
 
   Hooks.on("preCreateTile", (doc, data) => {
     if (foundry.utils.getProperty(data, `${PATH}.preset`) === "") {
-      doc.updateSource({ [`flags.${MODULE_ID}.-=${tileLight.EMITS_FLAG}`]: null });
+      doc.updateSource({ [`flags.${MODULE_ID}.${tileLight.EMITS_FLAG}`]: _del });
     }
   });
 

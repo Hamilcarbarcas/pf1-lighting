@@ -129,7 +129,7 @@ export function registerHooks() {
   // A flag-only update does not refresh the token, so a light going on or off needs its own nudge.
   Hooks.on("updateToken", (doc, changed) => {
     const flags = changed.flags?.[MODULE_ID];
-    if (flags && (companion.EFFECTS_FLAG in flags || `-=${companion.EFFECTS_FLAG}` in flags)) {
+    if (flags && companion.EFFECTS_FLAG in flags) {
       sync(doc.object);
     }
   });

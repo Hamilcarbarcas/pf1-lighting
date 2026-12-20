@@ -277,7 +277,8 @@
       "NothingPainted": "PF1 Lighting | nothing painted yet - the renderer may be off.",
       "NoUmbra": "PF1 Lighting | No umbra - needs perception on, an observer without see-in-darkness, and a magical (level >= 1) darkness source.",
       "SceneDarknessLocked": "PF1 Lighting: darkness is locked on {scene}, so its light level cannot be changed.",
-      "ScenesLocked": "PF1 Lighting: {count} scene(s) have darkness locked and were left unchanged."
+      "ScenesLocked": "PF1 Lighting: {count} scene(s) have darkness locked and were left unchanged.",
+      "SharedFog": "{scene} uses shared fog of war, which pf1-lighting does not support: areas hidden from one token by darkness can still show as explored for every player."
     },
     "Hud": {
       "Tooltip": "Light source",

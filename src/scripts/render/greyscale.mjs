@@ -399,8 +399,10 @@ function buildFilterClass() {
       fogGrey: FOG_GREY_DEFAULT,
     };
 
-    static fragmentShader = `
-  precision ${PIXI.settings.PRECISION_FRAGMENT} float;
+    /** @override */
+    static _createFragmentShader() {
+      return `
+  precision ${PIXI.Program.defaultFragmentPrecision} float;
   varying vec2 vTextureCoord;
   varying vec2 vMaskTextureCoord;
   uniform sampler2D uSampler;
@@ -445,6 +447,7 @@ function buildFilterClass() {
 
     gl_FragColor = color;
   }`;
+    }
 
     /**
      * @override
@@ -476,8 +479,8 @@ function buildFilterClass() {
  * The class, built once on first use.
  *
  * @remarks
- * Lazily, rather than as a module-scope `class … extends`: both the base class and
- * `PIXI.settings.PRECISION_FRAGMENT` would then be dereferenced at import time, before `init`, and a
+ * Lazily, rather than as a module-scope `class … extends`: the base class would then be dereferenced
+ * at import time, before `init`, and a
  * module that throws while being imported takes its own error handling with it. Every other patch in
  * this module is built inside a function for the same reason.
  */

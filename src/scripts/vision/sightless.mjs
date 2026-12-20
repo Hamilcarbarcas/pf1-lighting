@@ -179,7 +179,7 @@ function respectLock(app, element) {
  */
 function onFlagChange(actor, changed) {
   const flags = changed?.flags?.[MODULE_ID];
-  if (!flags || !(FLAG in flags || `-=${FLAG}` in flags)) return;
+  if (!flags || !(FLAG in flags)) return;
 
   for (const token of actor.getActiveTokens?.() ?? []) token.initializeVisionSource?.();
   pf1?.canvas?.lowLightVision?.debouncedLightSourceReInit?.();
@@ -222,8 +222,14 @@ export function registerHooks() {
  * unit conversion and the delete-disabled-senses pass in there are PF1's business and change with
  * PF1.
  *
- * Writing the flag *after* the original resolves, and only when the input was actually present, so
- * a window rendered before this module loaded cannot clear a flag it never showed.
+ * Only when the input was actually present, so a window rendered before this module loaded cannot
+ * clear a flag it never showed.
+ *
+ * **Before PF1's save, awaited.** PF1 v12 does not await its own update and submits a second time
+ * when the window closes (`senses-selector.mjs:166-196`). Its senses update re-renders the window
+ * (`_canRender`), which re-injects the checkbox from the stored flag; written after, the flag could
+ * still be in flight then, and the second submit would write the old value back. Written first, a
+ * flag-only update does not re-render the window, and PF1's re-render shows the new value.
  */
 export function applyFormPatch() {
   const cls = pf1?.applications?.SensesSelector;
@@ -244,10 +250,11 @@ export function applyFormPatch() {
       value = undefined;
     }
 
-    await original.call(this, event, formElement, formData);
+    if ((value !== undefined) && ((value === true) !== isSightless(this.document))) {
+      await this.document.setFlag(MODULE_ID, FLAG, value === true);
+    }
 
-    if (value === undefined) return;
-    await this.document.setFlag(MODULE_ID, FLAG, value === true);
+    return original.call(this, event, formElement, formData);
   };
 }
 
@@ -255,11 +262,9 @@ export function applyFormPatch() {
  * Show *Sightless* in the Attributes tab's Senses row.
  *
  * @remarks
- * `ActorSheetPF#_prepareSenseLabels` builds the tag list the row renders
- * (`pf1/module/applications/actor/actor-sheet.mjs:661`, consumed by
- * `templates/actors/parts/actor-traits.hbs:42-44`), and it is defined exactly once on the base sheet
- * that every actor type's sheet extends — so one prototype patch covers character, NPC, haunt, trap,
- * vehicle and the two loot sheets.
+ * `BaseCharacterSheetPF#_prepareSenseLabels` builds the tag list the row renders
+ * (`pf1/module/applications/actor/abstract/base-character-sheet.mjs:577`), and it is defined exactly
+ * once, on the base of every sheet that has a Senses row — so one prototype patch covers them all.
  *
  * Through the template rather than by injecting an `<li>` on `renderActorSheet`. The tag then gets
  * PF1's own markup and classes for free, survives a partial re-render, and needs no stylesheet rule
@@ -273,11 +278,14 @@ export function applyFormPatch() {
  * No entry when the flag is off, so a sheet that has never heard of this feature is untouched.
  */
 export function applySheetPatch() {
-  const proto = pf1?.applications?.actor?.ActorSheetPF?.prototype;
-  if (!proto || proto[PATCHED]) return;
+  const proto = pf1?.applications?.actor?.abstract?.BaseCharacterSheetPF?.prototype;
+  if (proto?.[PATCHED]) return;
 
-  const original = proto._prepareSenseLabels;
-  if (typeof original !== "function") return;
+  const original = proto?._prepareSenseLabels;
+  if (typeof original !== "function") {
+    console.error(`${MODULE_ID} | Sightless tag: PF1's BaseCharacterSheetPF#_prepareSenseLabels is missing; the tag is not shown.`);
+    return;
+  }
 
   Object.defineProperty(proto, PATCHED, { value: true, enumerable: false });
 
@@ -294,6 +302,6 @@ export function applySheetPatch() {
 export function status() {
   return {
     formPatched: pf1?.applications?.SensesSelector?.DEFAULT_OPTIONS?.form?.[PATCHED] === true,
-    sheetPatched: pf1?.applications?.actor?.ActorSheetPF?.prototype?.[PATCHED] === true,
+    sheetPatched: pf1?.applications?.actor?.abstract?.BaseCharacterSheetPF?.prototype?.[PATCHED] === true,
   };
 }

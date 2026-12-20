@@ -55,15 +55,13 @@ import * as registry from "./registry.mjs";
 import * as socket from "../socket.mjs";
 import { isWriter } from "../ui/scene-config.mjs";
 import { eyeOf, heightsOn, isEyeSetting } from "../heights.mjs";
+import { groundElevation } from "../render/darkness-shaders.mjs";
 
 /** Flag key on the anchor. An array; order is stable and readable. */
 export const EFFECTS_FLAG = "effects";
 
 /** Anchors this module will attach an effect to. Bare points are refused — DESIGN.md §12.11. */
-const ANCHOR_TYPES = new Set(["Token", "Tile", "MeasuredTemplate"]);
-
-/** Owner of the token and wall height flags (read through ../heights.mjs). §12.4.1. */
-const WALL_HEIGHT_ID = "wall-height";
+const ANCHOR_TYPES = new Set(["Token", "Tile", "Region"]);
 
 /** Does this anchor's companion emit from its bearer's eye height? §12.4.1. */
 const liftsToEyes = (doc) => doc?.documentName === "Token" && heightsOn();
@@ -127,15 +125,15 @@ export function anchorsOf(subject) {
  * document at the target the moment `updateToken` fires and animates the placeable there afterwards
  * (`placeables/token.mjs:3774-3847`). The placeable's centre is the animated position.
  *
- * A template is anchored at its origin, not its centre, and carries its facing in `direction`.
+ * A region is anchored at its first shape's origin and facing, which for a region migrated from a
+ * template is the template's origin and direction. A region drawn only from polygons has no origin,
+ * so it uses the centre of its bounds.
  */
 function anchorPoint(doc) {
   const object = doc.object;
   const elevation = emitElevation(doc);
 
-  if (doc.documentName === "MeasuredTemplate") {
-    return { x: doc.x, y: doc.y, elevation, rotation: doc.direction ?? 0 };
-  }
+  if (doc.documentName === "Region") return regionPoint(doc, elevation);
 
   const centre = object?.center;
   if (centre) return { x: centre.x, y: centre.y, elevation, rotation: doc.rotation ?? 0 };
@@ -148,16 +146,38 @@ function anchorPoint(doc) {
   return { x: (doc.x ?? 0) + w / 2, y: (doc.y ?? 0) + h / 2, elevation, rotation: doc.rotation ?? 0 };
 }
 
+/** A region's anchor: its first shape with an origin, else the centre of its bounds. */
+function regionPoint(doc, elevation) {
+  const shape = doc.shapes?.find((s) => Number.isFinite(s.x) && Number.isFinite(s.y));
+  if (shape) return { x: shape.x, y: shape.y, elevation, rotation: shape.rotation ?? 0 };
+  const b = doc.bounds;
+  return { x: b ? b.x + b.width / 2 : 0, y: b ? b.y + b.height / 2 : 0, elevation, rotation: 0 };
+}
+
+/**
+ * An anchor's own elevation.
+ *
+ * @remarks
+ * A region's elevation is a range, not a number. Its light sits on the range's bottom, or on the
+ * viewed level's floor when the region reaches down without limit.
+ */
+function baseElevation(doc) {
+  if (doc.documentName !== "Region") return doc.elevation ?? 0;
+  const bottom = doc.elevation?.bottom;
+  return Number.isFinite(bottom) ? bottom : groundElevation();
+}
+
 /**
  * The elevation an anchor's companion emits from.
  *
  * @remarks
  * DESIGN.md §12.4.1. A token's companion sits at the bearer's eye height, the same height the height
- * provider (pf1-cover-and-sight, or wall-height) already gives a token's own light. Tiles, templates,
- * and any token without heights stay at the anchor's elevation.
+ * provider (pf1-cover-and-sight) already gives a token's own light. Tiles, regions, and any token
+ * without heights stay at the anchor's elevation, which is where core puts a token's own light too
+ * (`TokenDocument#getLightOrigin` is the movement origin).
  */
 function emitElevation(doc) {
-  const base = doc.elevation ?? 0;
+  const base = baseElevation(doc);
   if (!liftsToEyes(doc)) return base;
   const eyes = eyeOf(doc);
   return Number.isFinite(eyes) ? eyes : base;
@@ -224,14 +244,14 @@ function toRecord(effect = {}) {
  * Write the record list back to an anchor. **Runs on the active GM only.**
  *
  * @remarks
- * `-=` on an empty list, so an anchor that has never carried an effect and one whose last effect
- * ended look the same to everything downstream, including the reaper.
+ * The key is deleted on an empty list, so an anchor that has never carried an effect and one whose
+ * last effect ended look the same to everything downstream, including the reaper.
  */
 async function write(doc, records) {
   if (records.length) {
     await doc.update({ [`flags.${MODULE_ID}.${EFFECTS_FLAG}`]: records });
   } else {
-    await doc.update({ [`flags.${MODULE_ID}.-=${EFFECTS_FLAG}`]: null });
+    await doc.update({ [`flags.${MODULE_ID}.${EFFECTS_FLAG}`]: _del });
   }
   return records.length;
 }
@@ -341,7 +361,7 @@ export function registerOperations() {
  * the sources. Calling it here would race the update it is trying to reflect and, on a player's
  * client, run before the write had even happened.
  *
- * @param {object|string|Array} subject - Token, TokenDocument, id, Actor, Tile, MeasuredTemplate
+ * @param {object|string|Array} subject - Token, TokenDocument, id, Actor, Tile, Region
  * @param {object} effect - See {@link toRecord}
  * @returns {Promise<string|null>} The record's id
  */
@@ -437,6 +457,9 @@ class Companion {
         y: Math.round(point.y),
         elevation: point.elevation,
         rotation: point.rotation,
+        // The anchor's level, so the light lands on it rather than on whichever visible level
+        // `inferLevelFromElevation` would otherwise pick for its elevation. Empty means every level.
+        levels: anchorLevels(anchorDoc),
         walls: true,
         // Never a vision source. A light that grants sight goes into `light.mask` whole and
         // unclipped (`visibility.mjs:542-546`), which defeats the umbra for every observer.
@@ -451,10 +474,6 @@ class Companion {
             // Provenance, for readouts and the management window.
             effect: record.id,
           },
-          // §12.4.1. Without it wall-height sweeps an ambient light at the *viewer's* eye height,
-          // so the bearer's eye height set above would be ignored. pf1-cover-and-sight's own engine
-          // always sweeps a light at its own height and ignores the flag.
-          ...(liftsToEyes(anchorDoc) ? { [WALL_HEIGHT_ID]: { advancedLighting: true } } : {}),
         },
       },
       { parent: anchorDoc.parent ?? canvas.scene }
@@ -523,6 +542,9 @@ class Companion {
     this.doc.updateSource(next);
     this.source.initialize(this.object._getLightSourceData());
     this.source.add();
+    // A darkness's edges just moved: the regions on its level re-clip against them, as core does
+    // for its own darkness (`AmbientLight#initializeLightSource`).
+    if (this.negative && this.source.level) dirtyLevels.add(this.source.level);
     return true;
   }
 
@@ -538,6 +560,30 @@ class Companion {
 
 /** Key → Companion, for the current scene only. */
 const live = new Map();
+
+/** Levels whose region shapes need re-clipping against moved darkness edges. */
+const dirtyLevels = new Set();
+
+/** The levels an anchor sits on: a token's one, a tile's or region's set (empty = every level). */
+function anchorLevels(doc) {
+  if (doc.documentName === "Token") return doc.level ? [doc.level] : [];
+  return [...(doc.levels ?? [])];
+}
+
+/**
+ * Is the anchor on a level the canvas shows?
+ *
+ * @remarks
+ * Core draws the placeables of every visible level, so an anchor on a level out of view emits
+ * nothing, like the token's own light would not.
+ */
+function onVisibleLevel(doc) {
+  const levels = doc.parent?.levels;
+  if (!levels?.size) return true;
+  const ids = anchorLevels(doc);
+  if (!ids.length) return true;
+  return ids.some((id) => levels.get(id)?.isVisible);
+}
 
 /**
  * The anchor uuids that have at least one companion.
@@ -571,7 +617,7 @@ const keyOf = (anchorDoc, record) => `${anchorDoc.uuid}::${record.id}`;
 export function anchorsOnScene(scene = canvas?.scene) {
   if (!scene) return [];
   const out = [];
-  for (const collection of [scene.tokens, scene.tiles, scene.templates]) {
+  for (const collection of [scene.tokens, scene.tiles, scene.regions]) {
     for (const doc of collection ?? []) {
       if (list(doc).length) out.push(doc);
     }
@@ -583,7 +629,8 @@ export function anchorsOnScene(scene = canvas?.scene) {
  * A hidden token or tile emits nothing, matching core's own token light and a hidden ambient light
  * (§12.9.3). `hidden` only: the invisible condition is a detection matter and keeps emitting.
  */
-const dormant = (doc) => doc.documentName !== "MeasuredTemplate" && doc.hidden === true;
+const dormant = (doc) =>
+  (doc.documentName !== "Region" && doc.hidden === true) || !onVisibleLevel(doc);
 
 /**
  * Reconcile the live sources against the records on the current scene.
@@ -664,33 +711,30 @@ export function sync() {
  * Ask the canvas to catch up.
  *
  * @remarks
- * **`initializeLighting` is deliberately not requested, and that is the whole performance story of
- * this file.** It propagates to `initializeLightSources`, which is
- * `for (const source of this.lightSources) source.initialize()`
- * (`canvas/groups/effects.mjs:172-175`) — a wall sweep for *every light on the scene*. Core's
- * `AmbientLight#initializeLightSource` asks for it because that is how it re-initialises its own
- * source: it goes through the collection. This module initialises its source directly, one line
- * earlier, so asking for the collection pass as well re-sweeps every other light on the map to
- * achieve nothing.
+ * **`initializeLighting` is requested only when a darkness takes part, and that is the whole
+ * performance story of this file.** It propagates to `initializeLightSources`, a wall sweep for
+ * *every light on the scene*. A plain light initialises its own source directly, so asking for the
+ * collection pass as well would re-sweep every other light on the map to achieve nothing; requested
+ * per animation frame on v13 it dropped the frame rate through the floor (reported 2026-08-30).
  *
- * Requested per animation frame it dropped the frame rate through the floor on the first test
- * (reported 2026-08-30). What a moving darkness actually needs is its **edges** rebuilt, which is a
- * separate and far cheaper flag: `refreshEdges` → `canvas.edges.refresh()`
- * (`perception/perception-manager.mjs:85`).
- *
- * If darkness edges ever look stale after a move, `initializeLighting` is the flag that was removed
- * — but the fix is then to find out why `refreshEdges` was insufficient, not to put the sweep back.
+ * A darkness is different. On v14 its source writes its edges into `canvas.edges` as it initialises
+ * (`PointEffectSource#_createEdges`), and v13's cheap `refreshEdges` flag is obsolete. Every other
+ * light then has to be swept against the moved edges, which is exactly what core asks for when its
+ * own darkness moves (`AmbientLight#initializeLightSource`). The movement path is still throttled
+ * to the token's own step interval (§9.14).
  *
  * @param {boolean} edges - Does a darkness source take part? Only darkness creates edges.
  */
 function perceptionUpdate(edges) {
   canvas?.perception?.update({
-    refreshEdges: edges,
+    initializeLighting: edges,
     // The umbra is swept per observer against the edges above, so it has to follow them.
     initializeVision: edges,
     refreshLighting: true,
     refreshVision: true,
   });
+  for (const level of dirtyLevels) level.updateRegionShapeConstraints?.(["light", "darkness", "sight"]);
+  dirtyLevels.clear();
 }
 
 /* -------------------------------------------- */
@@ -788,7 +832,7 @@ function anchorsInWorld() {
  * it, and the reaper must not quietly collect an effect nothing claims to own.
  *
  * A deactivated PF1 buff counts as gone. The ordinary route out is the toggle driver (§12.7), which
- * clears on `pf1ToggleActorBuff`; this catches the crash between the buff switching off and the
+ * clears on `pf1.item.toggle`; this catches the crash between the buff switching off and the
  * clear landing, which is exactly the case the reaper exists for.
  *
  * Exported so the management window's *orphaned* column and its **Clear orphans** button use the
@@ -957,8 +1001,11 @@ function markMoved(doc) {
 
 /** Did an update touch the records? */
 const touchesEffects = (changed) =>
-  foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${EFFECTS_FLAG}`) ||
-  foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.-=${EFFECTS_FLAG}`);
+  foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${EFFECTS_FLAG}`);
+
+/** Did an update change whether the anchor emits at all: hidden, or moved to another level? */
+const touchesPresence = (type, changed) =>
+  (type !== "Region" && "hidden" in changed) || "level" in changed || "levels" in changed;
 
 export function registerHooks() {
   Hooks.on("canvasReady", () => {
@@ -967,16 +1014,18 @@ export function registerHooks() {
   });
   Hooks.on("canvasTearDown", teardown);
 
-  for (const type of ["Token", "Tile", "MeasuredTemplate"]) {
+  for (const type of ["Token", "Tile", "Region"]) {
     Hooks.on(`update${type}`, (doc, changed) => {
-      if (touchesEffects(changed) || (type !== "MeasuredTemplate" && "hidden" in changed)) sync();
+      if (touchesEffects(changed) || touchesPresence(type, changed)) sync();
       // Position, and only for anchors that carry something — `markMoved` returns immediately
       // otherwise, which is every token on an ordinary scene.
-      // Size, texture scale and the wall-height flag all feed a token's eye height (§12.4.1).
+      // Size, texture scale and pf1-cover-and-sight's token height (still stored under the old
+      // wall-height flag scope) all feed a token's eye height (§12.4.1). A region moves through
+      // its shapes.
       else if ("x" in changed || "y" in changed || "rotation" in changed ||
-               "direction" in changed || "elevation" in changed ||
+               "shapes" in changed || "elevation" in changed ||
                "width" in changed || "height" in changed || "texture" in changed ||
-               foundry.utils.hasProperty(changed, `flags.${WALL_HEIGHT_ID}`)) {
+               foundry.utils.hasProperty(changed, "flags.wall-height.tokenHeight")) {
         markMoved(doc);
       }
     });

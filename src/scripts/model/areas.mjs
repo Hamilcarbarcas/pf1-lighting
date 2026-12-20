@@ -259,6 +259,9 @@ export function areas() {
   if (!scene) return (cache = out);
 
   for (const region of scene.regions ?? []) {
+    // A region on another level lights nothing here. The cache is dropped on `canvasReady`, which
+    // a level switch fires, so the filter follows the viewed level.
+    if (canvas.level && !region.includedInLevel(canvas.level)) continue;
     for (const behavior of region.behaviors ?? []) {
       if (behavior.type !== BEHAVIOR_TYPE || behavior.disabled) continue;
       const tier = behavior.system?.tier;

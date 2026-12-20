@@ -10,8 +10,8 @@
   ],
   "version": "0.0.0",
   "compatibility": {
-    "minimum": "13",
-    "verified": "13"
+    "minimum": "14",
+    "verified": "14.371"
   },
   "esmodules": [
     "src/scripts/module.mjs"
@@ -47,8 +47,16 @@
         "id": "pf1",
         "type": "system",
         "compatibility": {
-          "minimum": "11"
+          "minimum": "12.0",
+          "verified": "12.0"
         }
+      }
+    ],
+    "recommends": [
+      {
+        "id": "pf1-cover-and-sight",
+        "type": "module",
+        "reason": "Supplies wall and token heights, so lights and umbras respect them."
       }
     ]
   },

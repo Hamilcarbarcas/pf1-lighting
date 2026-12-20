@@ -28,7 +28,7 @@
  */
 
 import { MODULE_ID, isSynthetic, passesLight } from "../constants.mjs";
-import { sceneHeightsOn, wallBounds } from "../heights.mjs";
+import { edgeBounds, sceneHeightsOn } from "../heights.mjs";
 
 /**
  * Line width the barrier is redrawn at, as a multiple of what the blur asked for.
@@ -121,6 +121,23 @@ function* blocking() {
 }
 
 /**
+ * The light-blocking edges that could touch a rectangle, for a mesh that has to stay sharp along them
+ * as the blur does (`render/cut-feather.mjs`).
+ *
+ * @param {PIXI.Rectangle} rect
+ * @returns {{a: {x: number, y: number}, b: {x: number, y: number}}[]}
+ */
+export function wallsNear(rect) {
+  const out = [];
+  for (const { a, b } of blocking()) {
+    if ((Math.max(a.x, b.x) < rect.x - 1) || (Math.min(a.x, b.x) > rect.x + rect.width + 1)) continue;
+    if ((Math.max(a.y, b.y) < rect.y - 1) || (Math.min(a.y, b.y) > rect.y + rect.height + 1)) continue;
+    out.push({ a, b });
+  }
+  return out;
+}
+
+/**
  * Does this edge have a finite height range, so some sources pass over or under it?
  *
  * @remarks
@@ -129,13 +146,13 @@ function* blocking() {
  * global illumination from bleeding into a walled interior, where no light source's sweep would
  * ever report the wall.
  *
- * No height provider (pf1-cover-and-sight or wall-height), or heights off for the scene, means
+ * No height provider (pf1-cover-and-sight), or heights off for the scene, means
  * nothing filters sweeps by height, so nothing is bounded.
  */
 function heightBounded(edge) {
   if (!sceneHeightsOn(canvas.scene)) return false;
   if (edge.type !== "wall" || !edge.object) return false;
-  const { top, bottom } = wallBounds(edge.object);
+  const { top, bottom } = edgeBounds(edge);
   return Number.isFinite(top) || Number.isFinite(bottom);
 }
 
@@ -258,16 +275,15 @@ export function invalidate() {
 }
 
 export function registerHooks() {
-  // `refreshEdges` is the flag core raises whenever the edge collection is rebuilt — wall added,
-  // moved, deleted, or a door opened. Hooking the edges rather than the walls catches a door
-  // toggling light restriction without needing to know a door is a thing.
+  // The wall hooks cover a wall added, moved, deleted, or a door opened; `initializeEdges` covers the
+  // whole collection being rebuilt (`documents/scene.mjs:960-966`), which no wall hook reports.
   Hooks.on("canvasReady", () => {
     container = null;
     graphics = null;
     invalidate();
     sync({ force: true });
   });
-  for (const hook of ["createWall", "updateWall", "deleteWall", "canvasEdgesRefresh"]) {
+  for (const hook of ["createWall", "updateWall", "deleteWall", "initializeEdges"]) {
     Hooks.on(hook, () => {
       invalidate();
       sync();

@@ -58,7 +58,7 @@
  */
 
 import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
-import { wallBounds } from "../heights.mjs";
+import { edgeBounds } from "../heights.mjs";
 import {
   CLIPPER_SCALE,
   containsPoint,
@@ -328,7 +328,7 @@ function spillTierAt(point, sceneTier) {
 
 /** Top of the wall an opening is cut in; unbounded without heights. §3.4.4. */
 function openingTop(edge) {
-  return edge?.object ? wallBounds(edge.object).top : Infinity;
+  return edgeBounds(edge).top;
 }
 
 /** Lowest finite top among the room's regions; a `null` top is unbounded. §3.4.4. */
