@@ -2,35 +2,16 @@
  * Buffs that emit light. DESIGN.md §12.7, §12.13 step 8.
  *
  * A buff carrying a descriptor with `trigger: "active"` puts a light on its actor's tokens while it
- * is active, and takes it off when it is not. That covers rather more than toggling: the hook fires
- * on create-while-active, on toggle, on delete (`item-buff.mjs:52`, `:68`, `:93`), and **duration
- * expiry arrives through it as a toggle to false** — `Actor#expireActiveEffects` writes
- * `system.active: false` on the buff (`actor-pf.mjs:322`). So buff durations cost this module
- * nothing at all.
+ * is active. `pf1.item.toggle` fires on create-while-active, toggle and delete, and duration expiry
+ * arrives as a toggle to false (`actor-pf.mjs:322`).
  *
- * ## Reconcile, don't react
+ * The hooks do not carry the change: each one triggers {@link reconcile}, which compares what the
+ * buffs want with what the tokens carry. Idempotent, so `canvasReady` can reconcile a scene the
+ * writer was not on when a buff toggled.
  *
- * The obvious build is *apply on true, clear on false*, and it is wrong in one ordinary case: the
- * hook fires on every client, but the write only happens on one, so any client that was looking at
- * another scene when the buff was toggled never had an anchor to write to. Come back to that scene
- * and the light is missing — or still burning, which is worse.
- *
- * So the hooks do not carry the change. Each of them says *this actor may have moved* and
- * {@link reconcile} works out the difference between what the actor's buffs want and what its tokens
- * are carrying. That makes the whole thing idempotent, which in turn makes `canvasReady` a legal
- * trigger — and `canvasReady` is what closes the missed-scene gap, since a scene the GM was not
- * looking at is reconciled the moment they arrive.
- *
- * ## What the driver owns, and how it knows
- *
- * Records whose id begins with {@link PREFIX}, and nothing else. A HUD light (`id: "hud"`), an API
- * caller's effect and an item lit from the picker all sit on the same anchor and must survive a
- * reconcile untouched — so ownership is read off the id rather than inferred from the item, which
- * would fail the moment a GM cleared a descriptor and left the record it had made behind.
- *
- * `source` is still recorded as the buff's uuid. That is belt and braces: the reaper (§12.5.2)
- * collects records whose source no longer resolves, so a buff deleted while nobody was on the scene
- * is cleaned up even if nothing ever reconciles that actor again.
+ * The driver owns records whose id begins with {@link PREFIX} and nothing else (HUD, API and picker
+ * lights share the anchor). `source` is the buff's uuid, so the reaper (§12.5.2) collects records
+ * of a deleted buff.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -54,9 +35,7 @@ function wantedOn(actor, off) {
   const wanted = new Map();
   for (const item of actor?.items ?? []) {
     if (item.type !== "buff") continue;
-    // `off` is how a delete is survived. `_onDelete` fires the toggle hook while the item can still
-    // be reachable through the collection, so an active buff being deleted would otherwise read as
-    // an active buff and be re-applied on the way out.
+    // `off` covers a delete: the item is still in the collection when the toggle hook fires.
     if (off.has(item.id) || !item.isActive) continue;
 
     const emits = descriptor.read(item);
@@ -91,12 +70,11 @@ const differs = (record, effect) =>
  */
 export async function reconcile(actor, { off = [], force = null } = {}) {
   const report = { applied: 0, cleared: 0 };
-  // One writer, as everywhere else in §12. Every client sees the hook; exactly one acts on it.
+  // One writer (§12).
   if (!isWriter() || !actor) return report;
 
   const anchors = companion.anchorsOf(actor);
-  // No token on the drawn scene is not a failure and must not warn — it is the ordinary state of
-  // most actors in a world. `canvasReady` picks the scene up when someone goes to it.
+  // No token on this scene is ordinary; `canvasReady` picks it up later.
   if (!anchors.length) return report;
 
   const wanted = wantedOn(actor, new Set(off));
@@ -111,8 +89,7 @@ export async function reconcile(actor, { off = [], force = null } = {}) {
 
     for (const [id, effect] of wanted) {
       const existing = current.find((record) => record.id === id);
-      // Already correct: skipped rather than rewritten, so a scene load with nothing to do performs
-      // no document writes at all.
+      // Already correct: no write.
       if (existing && id !== force && !differs(existing, effect)) continue;
       if (await companion.apply(doc, effect)) report.applied++;
     }
@@ -124,14 +101,8 @@ export async function reconcile(actor, { off = [], force = null } = {}) {
 /* -------------------------------------------- */
 
 /**
- * One reconcile at a time per actor.
- *
- * @remarks
- * `reconcile` reads an anchor's records before it enqueues a write, so two overlapping runs would
- * both decide against the same pre-state (`reference_hook_flag_lost_update`). The relay's per-anchor
- * queues make the *writes* safe on their own — the GM re-reads the list inside each operation — so
- * what this prevents is redundant work rather than a lost update. Two toggles in the same frame is
- * an ordinary thing for a buff macro to do.
+ * One reconcile at a time per actor, so overlapping runs do not decide against the same pre-state.
+ * The relay already makes the writes safe; this saves redundant work.
  */
 const queues = new Map();
 
@@ -148,28 +119,20 @@ function run(actor, options) {
   queues.set(actor.id, next);
 }
 
-/**
- * Did this update touch the descriptor?
- *
- * @remarks
- * A cleared descriptor arrives under its own key too (v14 deletes with the `_del` operator, not a
- * `-=` key), and a GM switching a descriptor off is exactly the case that has to reach the light
- * already burning.
- */
+/** Did this update touch the descriptor? A v14 delete (`_del`) arrives under the same key. */
 function touchesDescriptor(changes) {
   return foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.${descriptor.EMITS_FLAG}`);
 }
 
 export function registerHooks() {
-  // Covers toggle, create-while-active, delete-while-active and duration expiry: one hook for all
-  // four (`models/item/buff-model.mjs:103`, `:133`, `:157`).
+  // Toggle, create-while-active, delete-while-active and expiry
+  // (`models/item/buff-model.mjs:103`, `:133`, `:157`).
   Hooks.on("pf1.item.toggle", (item, active) => {
     if (item?.type !== "buff" || !item.actor) return;
     run(item.actor, { off: active ? [] : [item.id] });
   });
 
-  // The descriptor edited on a buff that is already active: nothing about the buff's state changed,
-  // so the toggle hook is silent and the light on the token would go on being the old one.
+  // A descriptor edited on an active buff; the toggle hook stays silent.
   Hooks.on("updateItem", (item, changes) => {
     if (!item?.actor || !touchesDescriptor(changes)) return;
     run(item.actor, { force: recordId(item) });
@@ -180,8 +143,7 @@ export function registerHooks() {
     if (doc?.actor) run(doc.actor);
   });
 
-  // The one that closes the missed-scene gap. Every actor with a token here, reconciled on arrival —
-  // cheap because an actor already in the right state performs no writes.
+  // Reconcile every actor on the scene on arrival; no writes when nothing changed.
   Hooks.on("canvasReady", () => {
     if (!isWriter()) return;
     const actors = new Set();

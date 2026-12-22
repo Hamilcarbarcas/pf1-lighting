@@ -1,35 +1,12 @@
 /**
  * The light-effect management window. DESIGN.md §12.10, §12.13 step 9.
  *
- * What is lit on this scene, and why. Every effect with its anchor, what it emits, what put it
- * there, what it is burning and when it ends — plus a per-row *put it out* and a bulk
- * *clear orphans*.
+ * Lists every effect on the drawn scene: anchor, preset, source, fuel, expiry, with a per-row clear
+ * and a bulk Clear orphans. Scene-scoped, since only the drawn scene has live sources; the reaper
+ * stays world-wide.
  *
- * ## Scene-scoped, and that is a decision rather than a shortcut
- *
- * Only the drawn scene has live sources. A world-wide list could report a record and an anchor for
- * an off-scene token and nothing at all about whether anything is actually burning there — a list
- * that looks like an answer and is half of one. This shows what is on the map in front of you, where
- * every column means what it says.
- *
- * **The reaper stays world-wide**, and the split is the point: it runs on `ready` and `canvasReady`,
- * costs a flag read over `game.scenes` and touches no canvas, so orphans on scenes nobody has opened
- * clear themselves without anyone going looking. This window is a convenience and a debugging
- * surface, not the repair mechanism.
- *
- * ## One definition of orphaned
- *
- * The *source gone* column and the **Clear orphans** button both call `companion.orphaned` — the
- * predicate the reaper itself uses. A second implementation here would look identical and then
- * drift, and the failure would be this window reporting rows the reaper declines to collect, or
- * collecting rows it never showed.
- *
- * ## Live, without a hook per row
- *
- * Records live in anchor flags, so any change to one fires `updateToken` / `updateTile` /
- * `updateRegion` on every client. The window re-renders from those three while it is open
- * and unsubscribes on close, which is what keeps a row that another GM just cleared from staying on
- * screen as a button that does nothing.
+ * Orphan status comes from `companion.orphaned`, the reaper's own predicate. Re-renders on anchor
+ * updates while open.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -50,13 +27,7 @@ const esc = (value) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
   );
 
-/**
- * A span of game time, in the largest unit that keeps it readable.
- *
- * @remarks
- * Rounded rather than exact. Nothing here is arithmetic a GM checks — it answers *has this been
- * burning a while*, and "3.4 hours" answers it no better than "3 hours" while reading worse.
- */
+/** A span of game time, rounded to the largest readable unit. */
 function duration(seconds) {
   const s = Math.max(0, Math.round(seconds));
   if (s < 60) return t("Effects.Seconds", { n: s });
@@ -124,14 +95,7 @@ class EffectsWindow extends foundry.applications.api.ApplicationV2 {
 
   /* -------------------------------------------- */
 
-  /**
-   * Every effect on this scene, with what it needs to be described.
-   *
-   * @remarks
-   * `orphaned` is awaited per record, which is why this is async and the rows are built here rather
-   * than inline in the markup. It resolves a uuid, which for a compendium source is a load — rare,
-   * but not something to do inside a template string.
-   */
+  /** Every effect on this scene. Async: `orphaned` and the owner lookup resolve uuids. */
   async #rows() {
     const worldTime = game.time?.worldTime ?? 0;
     const rows = [];
@@ -228,15 +192,8 @@ ${this.#footer(orphans)}`;
   /* -------------------------------------------- */
 
   /**
-   * Re-render when an anchor's records change.
-   *
-   * @remarks
-   * Records live in anchor flags, so every write fires one of these three on every client. Without
-   * it a row another GM has just cleared stays on screen as a button that does nothing — and the
-   * fuel and expiry columns are time-derived, so `updateWorldTime` is the fourth.
-   *
-   * A stable bound field so `close` can remove exactly what `_onRender` added; an anonymous
-   * handler would leak one listener per render and each copy would re-render.
+   * Re-render when an anchor's records change (they live in anchor flags) or world time moves
+   * (fuel and expiry columns). A stable bound field, so `_onClose` removes exactly what was added.
    */
   #onDocChange = () => this.render();
 
@@ -269,18 +226,14 @@ ${this.#footer(orphans)}`;
     const { anchor, record } = target.dataset;
     const doc = await fromUuid(anchor);
     if (!doc) return;
-    // Through the ordinary API, relay and ownership check included (§12.5). A GM passes, but the
-    // window has no business having a second route to the same write.
+    // Through the ordinary API, relay and ownership check included (§12.5).
     await companion.clear(doc, record);
     this.render();
   }
 
   /**
-   * @remarks
-   * `companion.reap()` rather than a loop of `clear` calls: it is the same predicate this window
-   * displays, it is already GM-gated, and it walks the **world** — so pressing this on one scene
-   * also tidies the ones nobody has opened. The count on the button is scene-local because that is
-   * what the list shows; the report says what actually came off.
+   * `companion.reap()`: the same predicate, GM-gated, and world-wide, so it also clears scenes
+   * nobody has opened. The button count is scene-local; the notification reports the real total.
    */
   static async #onClearOrphans() {
     const report = await companion.reap();
@@ -307,16 +260,14 @@ export function open() {
 
 export function registerSceneControls() {
   Hooks.on("getSceneControlButtons", (controls) => {
-    // GM only. A player cannot modify an effect on a token they do not own and has no use for a
-    // list of what is burning on someone else's.
+    // GM only.
     if (!game.user.isGM) return;
     const lighting = controls.lighting;
     if (!lighting?.tools) return;
 
     lighting.tools.pf1LightingEffects = {
       name: "pf1LightingEffects",
-      // After the four tier buttons (`ui/scene-config` takes 3–6) and before core's reset, which
-      // that module renumbers to 7.
+      // After the tier buttons (`ui/scene-config`, 3-6) and before core's reset (renumbered to 7).
       order: 6.5,
       title: "PF1LIGHTING.Effects.Control",
       icon: "fa-solid fa-lightbulb",

@@ -1,32 +1,15 @@
 /**
- * The light descriptor's section on the PF1 item sheet. DESIGN.md §12.7, §12.13 step 8.
+ * The light descriptor's section on the PF1 item sheet, in the Advanced part. DESIGN.md §12.7,
+ * §12.13 step 8.
  *
- * Injected into the **Advanced** part, which every relevant PF1 item type has and where
- * `ckl-roll-bonuses` and `item-hints` already put their per-item controls, so a GM looks in one
- * place for module settings on an item.
+ * Placed through the shared kit's `registerSheetSection`, which re-inserts it after every rebuild of
+ * the part. The de-dup class is this feature's own, and every selector is scoped (module CSS is
+ * unlayered and outranks core's).
  *
- * PF1 v12's item sheet is ApplicationV2 and rebuilds a part whole on each render, so the section
- * goes in through the shared kit's `registerSheetSection`, which puts it back after every rebuild of
- * the Advanced part. Two rules from prior injuries apply and are the reason for the shapes below:
+ * No trigger control: the trigger comes from the item type (`model/descriptor.triggerFor`).
  *
- * - **The de-dup class is this feature's own**, never one shared with another section
- *   (`reference_shared_css_class_dedup_trap`). Removing `.pf1-lighting-*` on render would delete
- *   another feature's panel the day one exists.
- * - **Every selector is scoped**, module CSS being unlayered and outranking core's `@layer`s
- *   (`feedback_css_scope_every_selector`).
- *
- * ## No trigger control
- *
- * The trigger is the item's type: a buff has an active state and nothing else, a lantern is lit and
- * nothing else (`model/descriptor.triggerFor`). It is stored anyway so consumers read one shape, but
- * it is always *written* from the type and never *read back* — see the note in `inject`.
- *
- * ## Why the inputs save themselves
- *
- * The controls carry `data-emits`, not `name`, so the sheet's own form never harvests them: on v13
- * every unrelated edit (a rope's weight) used to submit `{enabled: false, ...}` onto the item, and a
- * `preUpdateItem` cleanup had to strip it again. Here a change writes the whole descriptor from the
- * section's controls, and an item nobody has configured is written only once its box is ticked.
+ * Controls carry `data-emits`, not `name`, so the sheet's form never submits them; the section saves
+ * the whole descriptor itself, and an unconfigured item is written only once its box is ticked.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -48,14 +31,8 @@ const esc = (value) =>
   );
 
 /**
- * Names worth suggesting for the fuel field.
- *
- * @remarks
- * A fuel entry has to match an item name exactly or it consumes nothing, and typing "Oil (flask)"
- * from memory is precisely the sort of thing that fails silently — the picker greys the lantern out
- * and reports that you are out of oil, which is true of an item nobody holds. The suggestions are
- * the item's own name first (a torch burns torches), then whatever the light-source table already
- * consumes, then the rest of the actor's inventory when there is one.
+ * Suggestions for the fuel field, which must match an item name exactly: the item's own name, then
+ * fuels the light-source table already uses, then the actor's physical items.
  */
 function fuelSuggestions(item) {
   const names = new Set();
@@ -74,8 +51,8 @@ function fuelSuggestions(item) {
 /* -------------------------------------------- */
 
 function presetOptions(selected) {
-  // Custom last: a new descriptor defaults to the first option, and an unsaved custom light emits
-  // nothing. §12.7.1
+  // Custom last: a new descriptor takes the first option, and an unsaved custom light emits nothing.
+  // §12.7.1
   const choices = presetChoices();
   const custom = choices.filter((choice) => choice.value === CUSTOM);
   return [...choices.filter((choice) => choice.value !== CUSTOM), ...custom]
@@ -86,14 +63,7 @@ function presetOptions(selected) {
     .join("");
 }
 
-/**
- * The badge shown at the header's right edge while collapsed.
- *
- * @remarks
- * A configured *count* is what the astora sections carry, and it would read `1` here forever. The
- * preset's name is the same one glance for a section that only ever holds one thing, so a collapsed
- * header says **Light · Torch** rather than **Light · 1**.
- */
+/** Collapsed-header badge: the preset name (**Light · Torch**), not a count. */
 function badgeFor(stored) {
   if (stored?.enabled !== true || !stored.preset) return "";
   return presetChoices().find((choice) => choice.value === stored.preset)?.label ?? stored.preset;
@@ -126,10 +96,8 @@ function section(item, { trigger, stored, editable }) {
     </div>`
     : "";
 
-  // The header is the disclosure control and carries the section's own topical icon — the same
-  // bulb as the token HUD button, so the two read as one feature. `p.notes` is core's hint class
-  // rather than one of ours: this module is not entitled to an opinion about how a PF1 sheet's hint
-  // text looks, and matching the sheet is the whole point of the exercise.
+  // Header is the disclosure control, with the token HUD's bulb icon. `p.notes` is PF1's own hint
+  // class, to match the sheet.
   return `
 <div class="${MARKER}${enabled ? "" : ` ${MARKER}-off`}">
   <h3 class="form-header ${MARKER}-header">
@@ -213,17 +181,6 @@ function editCustom(item, trigger, selected) {
 }
 
 /* -------------------------------------------- */
-/*  Collapse                                    */
-/* -------------------------------------------- */
-
-/**
- * Expanded state lives in the shared kit, in memory for as long as the sheet is open, so
- * opening an item to look at it writes nothing. Reopening re-applies the default, which is
- * *open only if this section is actually configured* - the majority of items configure nothing
- * and should cost one line of the tab rather than a screen of it.
- */
-
-/* -------------------------------------------- */
 /*  Injection                                   */
 /* -------------------------------------------- */
 
@@ -247,23 +204,15 @@ function collect(container, trigger) {
 }
 
 /**
- * Wire one placed section.
- *
- * @remarks
- * The kit stops a change at the section's root, so the sheet's submit-on-change never sees it and
- * this saves on its own. The whole descriptor is written each time, built from the controls, the
- * way the v13 sheet submitted it. `render: false`: the section already shows the new state, and a
- * re-render mid-edit would take the focus out of the fuel field.
+ * Wire one placed section. The kit stops change events at the section root, so this saves the
+ * whole descriptor itself, with `render: false` to keep focus in the fuel field.
  */
 function activate(app, container, { editable }) {
   const item = app.document;
   const trigger = descriptor.triggerFor(item);
   const path = `flags.${MODULE_ID}.${descriptor.EMITS_FLAG}`;
 
-  // The dependent rows follow the checkbox immediately rather than waiting for the sheet to come
-  // back from a save: a control that stays visible after being switched off reads as one that did
-  // not take. The badge follows the preset for the same reason: it is what the collapsed header
-  // says, and it must not describe the state before the last edit.
+  // Dependent rows and the badge follow the controls at once, without waiting for a save.
   const enabledBox = container.querySelector('[data-emits="enabled"]');
   const presetSelect = container.querySelector('[data-emits="preset"]');
   const badgeEl = container.querySelector(`.${MARKER}-badge`);
@@ -285,8 +234,7 @@ function activate(app, container, { editable }) {
     refresh();
     if (!editable) return;
     const next = collect(container, trigger);
-    // An item nobody has configured stays without a descriptor until its box is ticked: the
-    // majority of items on this tab never emit anything, and a stored "no" on each is noise.
+    // An unconfigured item gets no descriptor until its box is ticked.
     if (!next.enabled && !descriptor.raw(item)) return;
     item
       .update({ [path]: next }, { render: false })
@@ -298,14 +246,12 @@ function activate(app, container, { editable }) {
     editCustom(item, trigger, presetSelect?.value ?? CUSTOM);
   });
 
-  // Collapsed unless this item actually emits something. Most items on an Advanced tab configure
-  // nothing here and should cost a line rather than a screen.
+  // Collapsed unless this item emits something. Expanded state is in-memory only (shared kit).
   makeCollapsible(app, container, {
     key: "emits",
     marker: MARKER,
     configured: descriptor.raw(item)?.enabled === true,
-    // The badge is in this section's own markup, carrying the preset name; the kit must not
-    // add a second one.
+    // The section draws its own preset-name badge.
     badge: null,
     title: t("Emits.Toggle"),
     niche: true,
@@ -313,9 +259,8 @@ function activate(app, container, { editable }) {
 }
 
 export function registerHooks() {
-  // Derived, never the stored value: the same rule `descriptor.read` follows. Both triggers come
-  // from the item's type, so a stored one can only be stale, and honouring a leftover `"use"` would
-  // draw this section on a spell sheet where it does not belong.
+  // Gate on the derived trigger, never the stored one, which can be stale (e.g. a leftover `"use"`
+  // on a spell).
   registerSheetSection({
     id: `${MODULE_ID}.emits`,
     host: "item",

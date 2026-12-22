@@ -1,70 +1,15 @@
 /**
- * What the viewer is shown where they cannot see. Two corrections, one concern.
+ * What the viewer is shown where they cannot see: keeping the model from showing through fog.
  *
- * Both are about the same leak — the model becoming visible through fog — and they live in
- * different places, which is why there are two and why the first alone did not fix the report.
- *
- * 1. {@link applyPatch} — the darkness layer is the one effects layer core never vision-masks, so a
- *    darkness source mesh draws through walls.
- * 2. {@link applyFilterPatch} — the illumination filter's replacement colour for unseen areas is
- *    sampled from the darkness-level texture, which since §7.0 is where this module writes its
- *    model, so fog reproduces every darkness disc and umbra painted.
- *
- * The second is the one that mattered. Kept together because a reader chasing the model showing in
- * fog will land on one and needs to know about the other.
- *
- * 1. Vision-masking the darkness layer.
- *
- * Three of the four effect layers install a `VisualEffectsMaskingFilter` in their `_draw`:
- *
- * | Layer | Filter |
- * | --- | --- |
- * | `background-effects.mjs:58` | masking filter, `FILTER_MODES.BACKGROUND` |
- * | `illumination-effects.mjs:119` | masking filter, `FILTER_MODES.ILLUMINATION` |
- * | `coloration-effects.mjs:45` | masking filter, `FILTER_MODES.COLORATION` |
- * | `darkness-effects.mjs:27` | a plain `VoidFilter` |
- *
- * That filter's core is one `mix` (`effects-masking.mjs:173`):
- *
- * ```glsl
- * finalColor = mix(getReplacementColor(), finalColor, texture2D(visionTexture, vMaskTextureCoord).r);
- * ```
- *
- * Where the vision mask reads zero, the layer contributes its replacement colour instead of what it
- * drew. Light and colour get that treatment; darkness does not, so a `PointDarknessSource`
- * composites its darkened copy of the map everywhere it reaches, seen or not.
- *
- * In stock Foundry that barely surfaces, a darkness source being rare set dressing. In a module
- * built on them it is a live information leak: reported 2026-08-27 as players watching darkness
- * bubbles move through rooms they had no vision into.
- *
- * It looked like two different bugs. Umbras appeared to behave and darkness circles did not, which
- * sent the first round of diagnosis wrongly at `vision/umbra-mask.mjs`. The split is a rendering
- * one: with the §7.0 takeover on, `darkeningStrength` withholds the source mesh for every tier but
- * Supernatural Dark, so an ordinary darkness is a `dark` region in the illumination texture, already
- * masked, while a supernatural one is drawn as a source mesh on this layer and is not.
- *
- * That also explains why it only showed at normal or bright scene darkness: the leak is a darkened
- * copy of the map, distinguishable from its surroundings only when the surroundings are bright.
- *
- * `BACKGROUND` is the mode because `getReplacementColor` returns `vec4(0.0)` for mode 0
- * (`effects-masking.mjs:154`) — contribute nothing where unseen — which is right for a layer drawn
- * at `BLEND_MODES.NORMAL`. `ILLUMINATION` would substitute the ambient colour and `COLORATION` its
- * own replacement, both painting something into the dark rather than withholding it.
- *
- * Registering in `canvas.effects.visualEffectsMaskingFilters` is not bookkeeping: core owns the
- * `enableVisionMasking` uniform through `toggleMaskingFilters` (`groups/effects.mjs:425`), so a
- * scene with token vision disabled switches this off exactly as it switches off the other three.
- * Without the registration the darkness layer would stay masked on a scene where nothing else was —
- * a worse asymmetry than the one being fixed.
- *
- * This changes core behaviour for every darkness source, including other modules'. The argument for
- * doing it anyway is consistency: darkness starts behaving the way light already does. Decided
- * 2026-08-27 with that stated.
- *
- * It follows observer mode for free, `canvas.masks.vision` being whatever the current viewer's mask
- * is — so with GM sees through the selected token on, darkness outside that token's vision stops
- * being drawn for the GM too.
+ * 1. {@link applyPatch}: the darkness layer is the one effects layer core never vision-masks
+ *    (`darkness-effects.mjs:27` installs a plain `VoidFilter`), so a darkness source mesh draws
+ *    through walls. It gets a `VisualEffectsMaskingFilter` in `BACKGROUND` mode, whose replacement
+ *    is `vec4(0.0)` (`effects-masking.mjs:154`), registered in
+ *    `canvas.effects.visualEffectsMaskingFilters` so core's `toggleMaskingFilters` switches it with
+ *    the other three. Changes core behavior for every darkness source, for consistency with light.
+ * 2. {@link applyFilterPatch}: the masking filter's replacement color for unseen areas samples the
+ *    darkness-level texture, which since §7.0 holds the model.
+ * 3. {@link applyFowPatch}: the fog overlay's explored dimming, made adjustable.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -96,8 +41,7 @@ export function registerSettings() {
       "masks its light and colour layers this way and does not mask darkness, so a darkness " +
       "bubble is otherwise visible — and visibly moving — through walls.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour. Reachable from
-    // the console — see `game.pf1Lighting.settings`.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -116,7 +60,7 @@ export function registerSettings() {
       "brightness, the same on every scene. It also stops the coloration layer adding a wash " +
       "there, which Foundry scales by the scene's global illumination.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -132,7 +76,7 @@ export function registerSettings() {
       "terrain. Unexplored ground stays solid black either way — that distinction is the one " +
       "thing the fog overlay carries that nothing else does.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Number,
     range: { min: 0, max: 1, step: 0.05 },
@@ -157,25 +101,13 @@ export function unseenDimming() {
 }
 
 /**
- * Make the fog-of-war overlay's *explored* dimming adjustable. Core hard-codes it at 0.5.
+ * Make the fog-of-war overlay's explored dimming adjustable. Core hard-codes it at 0.5, on ground
+ * already clamped to Dark (§4.3.1) and replaced by the masking filter (§6.2.10). Unexplored stays
+ * solid black.
  *
  * @remarks
- * A third, separate darkening of unseen ground, stacking on the other two. The texture is already
- * clamped to Dark there (§4.3.1) and the masking filter already replaces the colour (§6.2.10); then
- * `VisibilityFilter` composites a fog overlay on top of the finished scene, its explored branch
- * being `vec4(…, 0.5)` — half black, on ground already at the model's darkest tier. Reported
- * 2026-08-27 as too dark next to dark terrain, which is what three darkenings in a row look like.
- *
- * Unexplored is deliberately untouched. It is `vec4(unexploredColor, 1.0)`, solid black, and the one
- * distinction the fog overlay carries that nothing else does: never been there against cannot see
- * right now. Flattening the two would lose real information.
- *
- * A targeted substitution rather than a copy of the whole program — the opposite of
- * {@link applyFilterPatch}'s choice — because `_createFragmentShader` is a method here rather than a static
- * template. Copying it would mean reproducing both option branches and re-deriving them on every
- * Foundry release, while substituting into its output inherits whatever core does. The match is
- * checked and reported, so a version bump moving the literal shows up in {@link status} rather than
- * silently doing nothing.
+ * A substitution into core's `_createFragmentShader` output, a method with option branches; the
+ * match is reported in {@link status}.
  */
 export function applyFowPatch() {
   if (fowPatched) return;
@@ -187,12 +119,8 @@ export function applyFowPatch() {
     static [FOW_MARK] = true;
 
     /**
-     * A getter, as core's is: core returns fresh objects (a matrix) for each filter.
-     *
-     * Textures default to `null`, as core's own `visionTexture` does, and `apply` fills them every
-     * frame. Not `PIXI.Texture.EMPTY`: the masking filter's `create` spreads the defaults into the
-     * update and merges it back over them, and v14's `mergeObject` recurses into any class instance
-     * found on both sides, so a texture there is walked into and the effects group fails to draw.
+     * A getter, as core's is. Textures default to `null`, filled by `apply`: v14's `mergeObject`
+     * recurses into a texture found on both sides and the effects group fails to draw.
      */
     static get defaultUniforms() {
       return {
@@ -223,8 +151,7 @@ export function applyFowPatch() {
     /** @override */
     static _createFragmentShader(options = {}) {
       const source = super._createFragmentShader(options);
-      // The persistent-vision variant has no explored branch, so a miss there is correct rather
-      // than a breakage — only report one when the branch is present.
+      // The persistent-vision variant has no explored branch to miss.
       const expected = source.includes("exploredColor");
       const patched = source
         .replace("vec3(1.0)), 0.5)", "vec3(1.0)), pf1ExploredAlpha)")
@@ -232,10 +159,8 @@ export function applyFowPatch() {
 
       const took = patched !== source;
 
-      // §4.3.5: obstructed ground keeps core's explored fog, thinned by the memory setting, so it is
-      // lighter than ordinary fog but never brighter than the ground seen directly. An untinted map
-      // laid over it instead (the first build) outshone Dark ground at night. `v` is core's vision
-      // sample, declared earlier in the same branch.
+      // §4.3.5: obstructed ground keeps core's explored fog, thinned by the memory setting, never
+      // brighter than the ground seen directly. `v` is core's vision sample.
       const anchor = "vec3(1.0)), pf1ExploredAlpha);";
       const withObstructed = (took && patched.includes(anchor))
         ? patched
@@ -271,9 +196,7 @@ export function applyFowPatch() {
       // §4.3.5's edge fade: on seen ground (`v`), core draws nothing; draw the explored overlay on the
       // rim, twice the feather's red, at the strength the umbra had at the boundary (its lightness is
       // the feather's green), fading out from it. Weighted by `v` times the rim, not `v` alone: off the rim
-      // the mix must leave core's overlay be. Weighted by `v` alone it squared core's `1 − v` on every
-      // partly seen fragment (a vision edge, ground a fog region dims) whenever any umbra was on screen,
-      // thinning the fog there (found in play 2026-12-05).
+      // the mix must leave core's overlay be, or partly seen fragments get core's `1 − v` squared.
       const fadeAnchor = "gl_FragColor = mix(fow, vec4(0.0), v);";
       const withFeather = (withObstructed !== patched) && withObstructed.includes(fadeAnchor)
         ? withObstructed.replace(fadeAnchor, `${fadeAnchor}
@@ -326,15 +249,8 @@ export function applyFowPatch() {
 }
 
 /**
- * Swap the darkness layer's `VoidFilter` for a vision-masking one.
- *
- * @remarks
- * A prototype patch on `_draw` rather than a `CONFIG` class swap, there being no CONFIG slot for
- * this layer — `groups/effects.mjs:125` constructs `CanvasDarknessEffects` directly.
- *
- * The original is called first and its filter discarded rather than reimplemented. `_draw` is three
- * lines today, and reimplementing it would silently drop anything a future version adds; one wasted
- * `VoidFilter.create()` per canvas draw is not worth avoiding.
+ * Swap the darkness layer's `VoidFilter` for a vision-masking one. A prototype patch on `_draw`
+ * (no CONFIG slot: `groups/effects.mjs:125`); the original runs first and its filter is replaced.
  */
 export function applyPatch() {
   if (patched) return;
@@ -356,12 +272,10 @@ export function applyPatch() {
       const filter = Masking.create({
         visionTexture: canvas.masks.vision.renderTexture,
         darknessLevelTexture: canvas.effects.illumination.renderTexture,
-        // Mode 0. Its replacement colour is transparent, so an unseen area gets nothing from this
-        // layer rather than a substituted colour — see the file header.
+        // Mode 0: an unseen area gets nothing from this layer.
         mode: Masking.FILTER_MODES.BACKGROUND,
       });
-      // The `VoidFilter` this replaces was `NORMAL`: the darkness layer alters the primary texture
-      // by drawing over it rather than multiplying into it as illumination does.
+      // As the `VoidFilter` was: the darkness layer draws over the primary texture.
       filter.blendMode = PIXI.BLEND_MODES.NORMAL;
 
       this.filter = filter;
@@ -371,8 +285,7 @@ export function applyPatch() {
 
       lastPass = { applied: true, mode: Masking.FILTER_MODES.BACKGROUND };
     } catch (error) {
-      // A filter fault must never stop the canvas drawing. Failing open leaves core's `VoidFilter`
-      // in place, which is the pre-patch picture rather than a broken one.
+      // Fail open: core's `VoidFilter` stays.
       console.error("PF1 Lighting | darkness vision mask failed", error);
       lastPass = { applied: false, reason: error?.message ?? "error" };
     }
@@ -386,51 +299,13 @@ export function applyPatch() {
 /* -------------------------------------------- */
 
 /**
- * 2. The replacement colour for unseen areas.
+ * 2. The replacement color for unseen areas (`effects-masking.mjs:153-158`) samples
+ * `darknessLevelTexture`, which `illumination-effects.mjs:120` binds to the container
+ * `render/darkness-texture.mjs` writes the model into. So fog rendered every darkness disc and umbra.
+ * The fix reads a constant level instead, so unseen ground renders at the model's Dark.
  *
- * The one that mattered; the first patch above changed almost nothing, being one layer too high.
- * Confirmed 2026-08-27 by switching `ambientTakeover` off and watching the discs leave the fog.
- *
- * Core paints unseen areas from `getReplacementColor()` (`effects-masking.mjs:153-158`):
- *
- * ```glsl
- * vec4 getReplacementColor() {
- *   if ( mode == 0 ) return vec4(0.0);
- *   if ( mode == 2 ) return vec4(replacementColor, 1.0);
- *   float darknessLevel = texture2D(darknessLevelTexture, vMaskTextureCoord).r;
- *   return vec4(mix(ambientDaylight, ambientDarkness, darknessLevel), 1.0);
- * }
- * ```
- *
- * and `illumination-effects.mjs:120` supplies `darknessLevelTexture:
- * canvas.effects.illumination.renderTexture`, which is `darknessLevelMeshes.renderTexture` — the
- * container `render/darkness-texture.mjs` writes the model into.
- *
- * So fog is not failing to hide the model; it is rendering it deliberately, per fragment, from a
- * texture that in stock Foundry only ever holds static region data. Every `dark` cell — every
- * darkness bubble, every umbra clamp — is reproduced faithfully in the dark.
- *
- * That explains two things that never fitted a simpler story. The circles were texture regions
- * rather than meshes — §6.4.1 measured one darkness source drawn out of seven with the takeover on,
- * `darkeningStrength` withholding the mesh for every tier but Supernatural Dark — so patch 1 had
- * almost nothing to act on. And it only showed at normal or bright scene darkness because the
- * replacement is `mix(ambientDaylight, ambientDarkness, darknessLevel)`: at high darkness both ends
- * of that mix are nearly the same colour and the discs vanish into it.
- *
- * The fix reads the scene's own darkness level instead of the texture, so unseen ground renders at
- * the scene's ambient — both the stock behaviour and the correct one (2026-08-27): areas with no
- * vision still take their brightness from the ambient level, so those behind walls being brighter is
- * normal.
- *
- * A `CONFIG.Canvas.visualEffectsMaskingFilter` swap rather than a prototype patch, that being a real
- * config slot (`config.mjs:701`) every layer reads fresh in `_draw`. Built from whatever is
- * currently installed rather than from the core class, so a module that got there first keeps its
- * behaviour — the same discipline as `render/pool.mjs`.
- *
- * The accepted consequence: §10.7's ambient regions stop showing through fog too, so an unlit cellar
- * reads at scene brightness in unexplored area (decided 2026-08-27). Separating them would mean a
- * second darkness-level texture holding only the static half, a great deal of machinery to reveal
- * architecture the map already shows.
+ * A `CONFIG.Canvas.visualEffectsMaskingFilter` swap (`config.mjs:701`), built from whatever is
+ * installed. §10.7's ambient areas stop showing through fog too.
  */
 export const SETTING_FOG_IGNORES_MODEL = "fogIgnoresModel";
 
@@ -447,13 +322,8 @@ export function fogIgnoresModel() {
  * darkness-level texture.
  *
  * @remarks
- * The header is copied from core with one line changed rather than assembled by string surgery on
- * the original. `fragmentHeader` is a static template literal interpolating `${this.CONSTANTS}` and
- * `${this.PERCEIVED_BRIGHTNESS}` at class-definition time, so a subclass gets those for free; but a
- * textual `replace()` against it would fail silently the first time core reformatted a line, and a
- * shader that silently stops masking looks exactly like one that works. A copy breaks loudly on a
- * version bump instead — see the `SATURATION` note in `render/desaturate.mjs` for the other half of
- * this trade.
+ * The header is copied from core with one line changed: a copy breaks loudly on a version bump,
+ * where a failed `replace()` would silently stop masking.
  */
 export function applyFilterPatch() {
   if (filterPatched) return;
@@ -469,7 +339,7 @@ export function applyFilterPatch() {
         ...super.defaultUniforms,
         pf1SceneDarkness: 0,
         pf1HasObstructed: false,
-        // `null`, filled by `apply`: see the note on the darkness mask's defaults above.
+        // `null`, filled by `apply` (see the defaults note above).
         pf1ObstructedTexture: null,
         pf1HasFeather: false,
         pf1FeatherTexture: null,
@@ -569,8 +439,7 @@ export function applyFilterPatch() {
 
     /** @override */
     apply(filterManager, input, output, clear, currentState) {
-      // §4.3.5: the illumination and coloration layers draw obstructed ground partly seen, and only
-      // while the model is kept out of fog everywhere else.
+      // §4.3.5: illumination and coloration draw obstructed ground partly seen, while fog ignores the model.
       const { ILLUMINATION, COLORATION } = this.constructor.FILTER_MODES;
       const lit = (this.uniforms.mode === ILLUMINATION) || (this.uniforms.mode === COLORATION);
       const mask = (lit && fogIgnoresModel() && obstructed.lightShows()) ? obstructed.activeTexture() : null;
@@ -581,35 +450,16 @@ export function applyFilterPatch() {
       this.uniforms.pf1HasFeather = !!feather;
       this.uniforms.pf1FeatherTexture = feather ?? PIXI.Texture.EMPTY;
       if (this.uniforms.mode === this.constructor.FILTER_MODES.ILLUMINATION) {
-        // Read live, per frame. Foundry animates darkness transitions without firing a document
-        // update, so a value cached at filter creation is correct only until someone drags the
-        // slider — the trap `registry.ambientTier` is read live to avoid.
-        //
-        // `-1` is not a darkness level but the sentinel the shader reads as use-the-texture, which
-        // makes the setting a live toggle rather than a redraw.
-        //
-        // The model's Dark, not the scene's darkness (2026-08-27): a cell the model calls dark
-        // should be the same pixel colour regardless of illumination settings. This line used to
-        // read `canvas.environment.darknessLevel`, which made every unseen fragment on the map —
-        // most of a player's view — render at whatever the scene's global-illumination slider said.
-        // The largest of the remaining leaks, and this module's own, introduced by §6.2.8 for a
-        // reason since solved better: §4.3.1 already clamps unseen ground to Dark in the texture, so
-        // no darkness discs are left in it to bleed through, and the constant here is the same
-        // answer arrived at from the other side.
+        // Per frame. The model's Dark, not the scene's darkness, so unseen ground does not track
+        // the slider. `-1` is the sentinel for use-the-texture.
         this.uniforms.pf1SceneDarkness = fogIgnoresModel() ? darknessTable()[TIER.DARK] : -1;
       } else if (
         this.uniforms.mode === this.constructor.FILTER_MODES.COLORATION &&
         fogIgnoresModel()
       ) {
-        // The coloration layer blends `ADD` (`coloration-effects.mjs:47`), and core replaces its
-        // unseen fragments with `canvas.colors.background` (`effects.mjs:239`), which is
-        // `mix(darkness, daylight, 1 − sceneDarkness)`. So every pixel a viewer cannot see had a
-        // grey added to it in proportion to the scene's global-illumination slider. Third of the
-        // three leaks in the 2026-08-27 report, and the only one that is core's.
-        //
-        // Black is not a tuning choice but the identity for an additive layer: no coloured light
-        // reaches ground nobody can see. Assigned per frame because `refreshLighting` rewrites the
-        // uniform from `colors.background` whenever the environment changes.
+        // Coloration blends `ADD` (`coloration-effects.mjs:47`) and core replaces unseen fragments
+        // with `canvas.colors.background` (`effects.mjs:239`), a grey. Black is the additive identity.
+        // Per frame: `refreshLighting` rewrites the uniform.
         const c = this.uniforms.replacementColor;
         if (c) c[0] = c[1] = c[2] = 0;
       }
@@ -619,15 +469,8 @@ export function applyFilterPatch() {
 }
 
 /**
- * Whether either correction is actually in force.
- *
- * @remarks
- * `applied: true` with `enableVisionMasking: false` is the expected state on a scene with token
- * vision off — core toggles the uniform across every registered filter — and the one way the layer
- * mask correctly does nothing.
- *
- * `fogFilter: false` with `fogIgnoresModel: true` means the CONFIG swap did not happen, which on a
- * live world means another module replaced the class after `init`.
+ * Whether the corrections are in force. `enableVisionMasking: false` is expected with token vision
+ * off. `fogFilter: false` with `fogIgnoresModel: true`: another module replaced the class.
  */
 export function status() {
   const filter = canvas?.effects?.darkness?.filter;
@@ -643,17 +486,13 @@ export function status() {
     // The half that fixes the model showing through fog.
     fogIgnoresModel: fogIgnoresModel(),
     fogFilter: CONFIG.Canvas?.visualEffectsMaskingFilter?.[FILTER_MARK] === true,
-    // What the unseen replacement resolves to. Must equal the model's Dark level rather than the
-    // scene's darkness — a value tracking `canvas.environment.darknessLevel` is the 2026-08-27 leak
-    // returning. `null` means the illumination layer has no filter, a much larger problem.
+    // Must equal the model's Dark level, not the scene's darkness. `null`: no filter at all.
     unseenLevel: illumination?.uniforms?.pf1SceneDarkness ?? null,
     modelDark: darknessTable()[TIER.DARK],
     sceneDarkness: canvas?.environment?.darknessLevel ?? null,
-    // Zero on all three channels is the additive coloration layer contributing nothing where the
-    // viewer cannot see. Anything above zero is a grey wash scaling with the scene's slider.
+    // Should be zero on all three channels.
     colorationReplacement: [...(canvas?.effects?.coloration?.filter?.uniforms?.replacementColor ?? [])],
-    // The fog overlay's explored dimming. `fowMatched: false` means core's shader moved and the
-    // substitution found nothing, so the setting reads correctly and does nothing.
+    // `fowMatched: false`: core's shader moved and the setting does nothing.
     unseenDimming: unseenDimming(),
     fowPatched: CONFIG.Canvas?.visibilityFilter?.[FOW_MARK] === true,
     fowMatched: CONFIG.Canvas?.visibilityFilter?.pf1Matched ?? null,

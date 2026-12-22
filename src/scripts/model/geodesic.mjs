@@ -1,82 +1,16 @@
 /**
- * Geodesic distance on a grid — the quantity §3.4 had been approximating. DESIGN.md §3.4.1.
- * Replaces a §3.4 construction reported broken on 2026-08-27.
+ * Geodesic distance on a grid, for light spill. DESIGN.md §3.4.1.
  *
- * ## What was wrong
+ * Spill brightness is a function of the shortest path from the opening through open floor:
+ * `tier = spillTier − steps(d)`. Corner bending, multiple bends and the region clip need no cases.
  *
- * That construction was `band_k = ((white ⊕ k·d) ∩ bend ∩ region) \ band_{k-1}`. A Minkowski dilation
- * measures Euclidean distance and a sweep union measures reachability, so a band's brightness was
- * decided by straight-line distance and then merely masked by what could be seen. Light turning a
- * corner arrived having been charged for the distance through the wall.
+ * {@link march} solves the eikonal equation |∇d| = 1/F by the fast marching method, not flood fill
+ * or 8-neighbor Dijkstra: those are anisotropic (up to 7.6% long on diagonals) and a diagonal step
+ * can squeeze through a wall corner. The update is 4-neighbor, upwind and second order. Measured
+ * worst diagonal error is 2.47%, 1.7 ft over a 70 ft ladder (DESIGN.md Appendix D has the tables).
  *
- * Every symptom followed from that one substitution. Bands bent around exactly one corner, since a
- * second bend needed a second visibility union. `MAX_CORNERS` and a relevance heuristic existed to
- * pick which corners mattered — a hand-rolled shortest-path search with a cap on it. `probeToward`
- * existed because containment at a sweep's own vertex is degenerate. And the L-shaped-room slivers
- * were `vis`/`bend` cut against the region outline.
- *
- * The quantity all of that reaches for is geodesic distance: the length of the shortest path from the
- * aperture through open floor. Given it as a field, `tier = spillTier − steps(d)` is the entire rule,
- * and corner bending, corner selection, multiple bends and the region clip stop being cases at all.
- *
- * ## Fast marching, not flood fill
- *
- * Flood fill (BFS, uniform cost) and 8-neighbour Dijkstra both measure distance in discrete steps,
- * and it shows two ways:
- *
- * - Anisotropy. 8-neighbour chamfer distance is up to 7.6% long on the diagonals, so a 40 ft contour
- *   is off by 3 ft depending on direction — a third of a band. The boundary comes out visibly
- *   octagonal, and blurring it leaves an octagon with soft edges.
- * - The diagonal leak. A diagonal step between two diagonally-adjacent blocked cells squeezes through
- *   a wall corner. That is light through a wall, the one failure this module cannot ship.
- *
- * {@link march} solves the eikonal equation |∇d| = 1/F by the fast marching method instead. The
- * update is 4-neighbour and upwind, so there is no diagonal to leak through, and it solves the local
- * quadratic rather than taking a step — more accurate than 16-neighbour Dijkstra, for less code.
- *
- * ## Measured — 2026-08-27
- *
- * Against an analytic point source in open field, worst relative error over a 100–800 px annulus.
- * On-axis is exact in every variant; the diagonal is where a grid scheme shows its metric.
- *
- * | scheme                     | on-axis | on-diagonal |
- * |----------------------------|---------|-------------|
- * | first order                | 0.00%   | 6.92%       |
- * | first order + 8-cell collar| 0.00%   | 1.69%       |
- * | second order (used)        | 0.00%   | 2.47%       |
- * | second order + collar      | 0.00%   | 2.23%       |
- *
- * First order is no better than the 8-neighbour Dijkstra it was chosen over — the error is the
- * point-source singularity, not the neighbourhood — and seeding an analytic collar of exact distances
- * only pushes that singularity outward, buying accuracy logarithmically for cells linearly. The
- * second-order one-sided difference gets there in the update instead, and once it is in the collar
- * buys 0.24%. So the seeding stays simple: one cell per sample across the opening, no collar, no
- * analytic initialisation. 2.47% of a 70 ft ladder is 1.7 ft, comfortably inside a 10 ft band and
- * inside the field blur.
- *
- * Cost, warm, 70 ft ladder with obstacles, per aperture:
- *
- * | cell size        | grid   | visited | best   |
- * |------------------|--------|---------|--------|
- * | 50 px (2.5 ft)   |  3,596 |   1,623 | 0.25 ms|
- * | 25 px (1.25 ft), default | 13,908 | 8,269 | 1.70 ms |
- * | 12.5 px          | 54,692 |  38,818 | 8.90 ms|
- *
- * Against ~3.5 ms of `ClockwiseSweepPolygon` per window (§9.4) that is a factor of two, not the order
- * of magnitude first estimated — that estimate assumed a cheaper per-cell constant than a
- * second-order solve with a heap has. Still the cheaper construction, charged on the same clock
- * (rebuild, never per frame), and unlike the sweeps it has no term growing with wall count:
- * `MAX_CORNERS` existed because the old cost did.
- *
- * The 12.5 px row is why {@link DEFAULT_CELL} is 25 and why halving it is a decision rather than a
- * default: four times the cells, five times the time.
- *
- * ## What lives here and what does not
- *
- * Pure model arithmetic: no PIXI, no rendering, no settings beyond the cell size, and no knowledge of
- * what an aperture is. `model/spill.mjs` decides which edges are windows and what tier they carry;
- * this turns a segment and a wall set into a distance field. The contour step back to polygons for
- * `areas` is deliberately not here yet — see the note on {@link ladder}.
+ * Pure model arithmetic: no PIXI, no settings beyond the cell size, no knowledge of what an
+ * aperture is (`model/spill.mjs` decides that).
  */
 
 import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
@@ -85,19 +19,9 @@ import { TIER } from "./tiers.mjs";
 export const SETTING_CELL = "spillCellSize";
 
 /**
- * Grid resolution in scene pixels.
- *
- * @remarks
- * 25 px is a quarter of a standard grid square — 1.25 ft at 5 ft/square — so a 10 ft band is eight
- * cells across and a 5 ft doorway is four (chosen 2026-08-27).
- *
- * What this costs is contour precision, not floor. Walls are cut links rather than blocked cells
- * ({@link cutLinks}), so no ground is eaten at any resolution and there is no minimum passable gap
- * worth speaking of. What remains is that a brightness boundary can only be placed to within half a
- * cell — 0.6 ft here — far below the transition width every boundary is drawn with anyway.
- *
- * The earlier concern that a coarse grid closes a narrow doorway belonged to the blocked-cell design
- * and went with it.
+ * Grid resolution in scene pixels. 25 px is a quarter grid square: a 10 ft band is eight cells and a
+ * 5 ft doorway four. Walls are cut links ({@link cutLinks}), so resolution costs only contour
+ * precision (half a cell), not floor. Halving it costs about five times as much.
  */
 const DEFAULT_CELL = 25;
 
@@ -132,13 +56,8 @@ export function registerSettings() {
 /* -------------------------------------------- */
 
 /**
- * A cell grid covering `rect`, snapped outward to cell multiples.
- *
- * @remarks
- * Snapped rather than fitted so two grids built from overlapping rects agree about where the cell
- * boundaries are. Nothing depends on that yet — each aperture gets its own grid — but the moment two
- * apertures in one room share a march (see {@link fill}) they must be on the same lattice or their
- * fields cannot be compared cell for cell.
+ * A cell grid covering `rect`, snapped outward to cell multiples, so overlapping grids share a
+ * lattice.
  *
  * @param {{x: number, y: number, width: number, height: number}} rect
  * @param {number} [cell]
@@ -151,7 +70,7 @@ export function makeGrid(rect, cell = cellSize()) {
   return { x0, y0, cols, rows, cell, size: cols * rows };
 }
 
-/** Centre of a cell, in scene pixels. */
+/** Center of a cell, in scene pixels. */
 export function centerOf(grid, index) {
   const ix = index % grid.cols;
   const iy = (index - ix) / grid.cols;
@@ -167,20 +86,12 @@ export function indexAt(grid, x, y) {
 }
 
 /* -------------------------------------------- */
-/*  Rasterising the obstacles                   */
+/*  Rasterizing the obstacles                   */
 /* -------------------------------------------- */
 
 /**
- * Do two segments cross?
- *
- * @remarks
- * Sign-of-cross-product on both sides, `<= 0` rather than `< 0` on purpose: a wall that merely
- * touches a link, or lies exactly along one, counts as crossing it. Blocking is the safe direction to
- * be wrong in — a spurious block costs one cell of detour, a missed one is light through a wall.
- *
- * The case cannot arise from grid alignment anyway. Cell centres sit at half-cell offsets from
- * multiples of the cell size and Foundry snaps walls to multiples of half a grid square, so an exact
- * coincidence needs a scene whose dimensions defeat both.
+ * Do two segments cross? `<= 0`, so touching or collinear counts: a spurious block costs a detour,
+ * a missed one is light through a wall.
  */
 function crosses(ax, ay, bx, by, cx, cy, dx, dy) {
   const abx = bx - ax;
@@ -195,12 +106,8 @@ function crosses(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 /**
- * Visit every cell a segment passes through.
- *
- * @remarks
- * Amanatides–Woo voxel traversal — the supercover walk rather than Bresenham's: it visits every cell
- * the segment enters, both cells at a diagonal crossing included. Bresenham picks one cell per column
- * and skips a cell at steep diagonals, and a skipped cell is a wall with a hole in it.
+ * Visit every cell a segment passes through: Amanatides–Woo supercover traversal. Bresenham skips
+ * cells at steep diagonals, which would be a hole in a wall.
  */
 function walkCells(grid, ax, ay, bx, by, visit) {
   const { x0, y0, cols, rows, cell } = grid;
@@ -210,7 +117,7 @@ function walkCells(grid, ax, ay, bx, by, visit) {
   const qx = (bx - x0) / cell;
   const qy = (by - y0) / cell;
 
-  // Whole-segment rejection. Most edges on a scene are nowhere near any one aperture's grid.
+  // Whole-segment rejection: most edges are nowhere near this grid.
   if (Math.max(px, qx) < 0 || Math.min(px, qx) > cols) return;
   if (Math.max(py, qy) < 0 || Math.min(py, qy) > rows) return;
 
@@ -234,8 +141,7 @@ function walkCells(grid, ax, ay, bx, by, visit) {
   };
 
   at();
-  // Bounded by the Manhattan span plus slack: a traversal cannot take more steps than that, and a
-  // NaN coordinate would otherwise spin forever.
+  // Bounded by the Manhattan span plus slack, so a NaN cannot spin forever.
   const limit = Math.abs(ex - ix) + Math.abs(ey - iy) + 4;
   for (let n = 0; n < limit && (ix !== ex || iy !== ey); n++) {
     if (tMaxX < tMaxY) {
@@ -250,53 +156,14 @@ function walkCells(grid, ax, ay, bx, by, visit) {
 }
 
 /**
- * Cut every cell-to-cell link a segment crosses.
+ * Cut every cell-to-cell link a segment crosses. A wall is a barrier between places, not a place:
+ * every cell keeps a value, and `h[i]` (link `i` → `i+1`) or `v[i]` (`i` → `i+cols`) is cut.
  *
- * @remarks
- * Links, not cells — this replaced blocked cells on 2026-08-27, after cells marked as walls left
- * black strips along every wall. Worse than the raw number looks: §6.4.7 disables the field blur in a
- * band centred on every light-blocking wall, so a one-cell strip of unreachable ground lands in the
- * one place nothing smooths it.
+ * - No erosion: the discontinuity lands exactly on the wall (§6.4.7 keeps it sharp).
+ * - No leak: any 4-connected path across a wall crosses one of its links, and all are cut.
+ * - Narrow openings survive: a gap passes from two cells wide (2.5 ft at the default).
  *
- * Filling from a neighbour cannot fix it, because a blocked cell straddles the wall. The strip is
- * centred on the wall, so there is no correct side to pull from: take the lit side and brightness
- * moves half a cell into the dark room, take the dark side and a shadow moves half a cell into the
- * lit one. Either way the wall has moved.
- *
- * So do not block ground at all. A wall is not a place but a barrier between places, which is exactly
- * a graph edge. Every cell keeps a value; what a wall removes is the ability to step across it.
- * `h[i]` is the link from cell `i` to `i+1`, `v[i]` from `i` to `i+cols`.
- *
- * Three things fall out:
- *
- * - No erosion. Both sides of a wall get their true distance and the discontinuity lands exactly on
- *   the wall, which is what §6.4.7 wants to keep sharp.
- * - No leak, provably. Any 4-connected path from one side of a wall to the other is a continuous
- *   polyline through cell centres, so it must intersect the wall; the intersection lies on some link;
- *   every link the wall crosses is cut. A stronger guarantee than supercover cells gave, which rested
- *   on the rasteriser not skipping one.
- * - Narrow openings survive. The doorway-erosion failure mode goes with the erosion: a gap about a
- *   cell wide still leaves an uncut link, where blocked cells needed three.
- *
- * Testing all four links of each visited cell is deliberately redundant — a link is reachable from
- * either cell it joins — but it makes completeness obvious rather than argued: the crossing point
- * lies in some visited cell, and that cell tests the link from its own side.
- *
- * ## Measured — 2026-08-27, at 25 px cells
- *
- * A solid wall slid across the lattice at eight offsets leaked at none of them, and a sealed diamond
- * rotated through thirty angles contained its fill at every one. A gap passes from two cells wide:
- *
- * | gap | | passes |
- * |------|--------|--------|
- * | 25 px | 1.25 ft | 0 / 8 offsets |
- * | 50 px | 2.5 ft | 8 / 8 |
- * | 100 px | 5 ft | 8 / 8 |
- *
- * So the practical floor is 2.5 ft at the default resolution — under a door, and under the narrowest
- * arrow slit anyone draws. The 1.25 ft row closing is {@link crosses}'s conservatism biting at the
- * one-cell scale, the right way round: a slot that narrow refusing to pass light is defensible, a
- * wall that leaks is not.
+ * All four links of each visited cell are tested, redundantly, so completeness is obvious.
  *
  * @returns {number} Links newly cut
  */
@@ -338,14 +205,9 @@ export const emptyLinks = (grid) => ({
 });
 
 /**
- * Every light-blocking edge on the scene, cut into the link set.
- *
- * @remarks
- * {@link passesLight}, the module's one answer, shared with `spill.isAperture` and
- * `render/wall-mask.mjs` — an aperture can never both seed a fill and block it, by construction
- * rather than by two comparisons agreeing.
- *
- * `surfaceCap`: a raised surface's sides no higher than this are stepped over (§3.4.4).
+ * Every light-blocking edge on the scene, cut into the link set. Uses {@link passesLight}, shared
+ * with `spill.isAperture` and `render/wall-mask.mjs`, so an aperture never both seeds and blocks.
+ * `surfaceCap`: raised surfaces no higher than this are stepped over (§3.4.4).
  */
 export function blockingLinks(grid, { skip = null, links = emptyLinks(grid), surfaceCap = Infinity } = {}) {
   let edges = 0;
@@ -364,20 +226,8 @@ export function blockingLinks(grid, { skip = null, links = emptyLinks(grid), sur
 }
 
 /**
- * Cut every link crossing a region outline, so the fill cannot leave the room.
- *
- * @remarks
- * The region clip becomes a barrier rather than a boolean operation, and that is where the sliver
- * failure goes. Building the bands and then intersecting with the region outline cuts a band running
- * along a region edge into alternating thin pieces by rounding. A fill that cannot step out of the
- * room produces no sliver, because there is no intersection to produce one.
- *
- * Cutting the boundary rather than blocking the cells outside it is {@link cutLinks}'s choice, for
- * its reason: a region outline usually runs along a wall, so blocking by cell would erode floor at
- * the room's own edge — the exact strip this was rewritten to remove.
- *
- * A ring wholly outside the grid contributes nothing, which is correct: the room then covers the
- * whole grid locally and there is nothing to leak into.
+ * Cut every link crossing a region outline, so the fill cannot leave the room. A barrier rather than
+ * a boolean clip of the bands, which is what produced slivers.
  */
 export function cutRegionBoundary(grid, links, polygons) {
   if (!polygons?.length) return 0;
@@ -398,13 +248,8 @@ export function cutRegionBoundary(grid, links, polygons) {
 /* -------------------------------------------- */
 
 /**
- * Binary min-heap over `(key, cell)`, with lazy deletion.
- *
- * @remarks
- * Lazy rather than decrease-key: a cell whose distance improves is pushed again and the stale entry
- * is skipped on pop by comparing against the live `dist`. Trades bounded memory for not maintaining a
- * position index, and in a fast march each cell is pushed about 1–2 times, since the front only ever
- * moves outward.
+ * Binary min-heap over `(key, cell)`, with lazy deletion: an improved cell is pushed again and the
+ * stale entry skipped on pop. Each cell is pushed about 1–2 times.
  */
 class MinHeap {
   constructor(capacity = 1024) {
@@ -472,32 +317,19 @@ class MinHeap {
 const FROZEN = 2;
 
 /**
- * Fast marching method — geodesic distance from a seed set, in scene pixels.
+ * Fast marching method: geodesic distance from a seed set, in scene pixels.
  *
- * @remarks
- * ## The update
- *
- * For a cell with best frozen horizontal neighbour `a` and vertical `b`, and local slowness
- * `h = cell / F`, the eikonal |∇d| = 1/F discretises to
+ * For a cell with best frozen horizontal neighbor `a` and vertical `b`, and `h = cell / F`:
  *
  * ```
  * max(0, T − a)² + max(0, T − b)² = h²
  * ```
  *
- * which has the two branches below: when the neighbours differ by more than `h` the front is
- * effectively one-dimensional and `T = min(a,b) + h`; otherwise the quadratic's larger root applies.
- * That second branch is why this is not Dijkstra — it interpolates the front's direction from two
- * axes instead of stepping along one, which removes the anisotropy.
+ * When the neighbors differ by more than `h`, `T = min(a,b) + h`; otherwise the quadratic's larger
+ * root, which interpolates the front's direction across both axes.
  *
- * ## Occlusion needs no special case
- *
- * A cut link is a neighbour that does not exist, handled by the test that handles the edge of the
- * grid. Nothing about a wall is a place, so nothing about a wall needs a value.
- *
- * The second-order reach is gated too, and forgetting that is a light leak. The `t₂` term reads two
- * cells upwind, so it must check the link between the first and second neighbour as well as the one
- * it stepped over — otherwise a cell against a wall takes a derivative through it and brightens from
- * the far side.
+ * A cut link is a missing neighbor, handled like the grid edge. The second-order term reads two
+ * cells upwind, so it checks both links, or it takes a derivative through a wall.
  *
  * @param {object} options
  * @param {object} options.grid
@@ -520,10 +352,7 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
     if (index < 0 || index >= size) continue;
     if (value >= dist[index]) continue;
     dist[index] = value;
-    // Push the stored value, never the computed one. `dist` is a Float32Array and the heap keys are
-    // float64, so pushing `value` compares a full-precision key against a rounded `dist` on pop.
-    // Where the rounding went down, a live entry reads as stale, gets skipped, and the cell never
-    // freezes — showing up as pinholes and ragged fronts rather than as an error.
+    // Push the stored (float32) value, so the stale-entry test on pop compares like with like.
     heap.push(dist[index], index);
     pushes++;
   }
@@ -532,16 +361,11 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
     const jx = j % cols;
     const jy = (j - jx) / cols;
 
-    // Slowness at the cell being solved. A speed of 0 would be an infinitely slow cell; clamped
-    // rather than guarded, because a zero here is a caller's mistake and an unreachable cell is a
-    // less confusing symptom than a NaN spreading through the field.
+    // Slowness, with speed clamped above zero so a caller's 0 cannot spread NaN.
     const h = cell / Math.max(1e-3, speed ? speed[j] : 1);
 
-    // Per axis: the nearer of the two directions, then one further along that same direction for the
-    // second-order term. `x2 <= x1` is the monotonicity test — a second neighbour further from the
-    // source than the first is not upwind and its difference is meaningless.
-    // Each `t₂` test repeats its `t₁` link test one cell further along. That second check is the
-    // tempting one to drop, and dropping it takes a derivative straight through a wall.
+    // Per axis: the nearer neighbor, then one further along for the second-order term if it is
+    // upwind (`x2 <= x1`). Each `t₂` test also checks its own link.
     let x1 = Infinity;
     let x2 = Infinity;
     if (jx > 0 && !linkH[j - 1] && state[j - 1] === FROZEN) {
@@ -582,9 +406,8 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
 
     if (x1 === Infinity && y1 === Infinity) return Infinity;
 
-    // ΣA(T − b)² = h², assembled per axis. First order contributes `(T − t₁)²`; second order uses
-    // the one-sided difference `(3T − 4t₁ + t₂)/2`, which is `(3/2)(T − (4t₁ − t₂)/3)` and so
-    // contributes `(9/4)(T − b)²` with `b = (4t₁ − t₂)/3`.
+    // ΣA(T − b)² = h², per axis. First order: `(T − t₁)²`. Second order: `(3T − 4t₁ + t₂)/2`,
+    // contributing `(9/4)(T − b)²` with `b = (4t₁ − t₂)/3`.
     let A = 0;
     let B = 0;
     let C = -h * h;
@@ -602,8 +425,7 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
         B -= 4.5 * b;
         C += 2.25 * b * b;
       }
-      // The solution must lie downwind of every neighbour it was built from; otherwise that axis
-      // was not upwind after all and the two-axis form does not apply.
+      // The solution must lie downwind of every neighbor it used, or fall back to one axis.
       if (t1 > bound) bound = t1;
     };
 
@@ -622,7 +444,7 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
     const i = heap.pop();
     if (i < 0) break;
     if (state[i] === FROZEN) continue;
-    // Stale entry: this cell was pushed again at a lower distance and has already been handled.
+    // Stale entry.
     if (heap.topKey > dist[i]) continue;
     if (heap.topKey > maxDistance) break;
 
@@ -637,7 +459,7 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
       const t = solve(j);
       if (t < dist[j]) {
         dist[j] = t;
-        // The stored value, not `t` — see the seeding loop above.
+        // The stored value, as in the seeding loop.
         heap.push(dist[j], j);
         pushes++;
       }
@@ -657,28 +479,9 @@ export function march({ grid, links, seeds, speed = null, maxDistance = Infinity
 /* -------------------------------------------- */
 
 /**
- * The falloff ladder: how far each brightness carries before it steps down.
- *
- * @remarks
- * Per-tier band widths (2026-08-27), not one width and a per-tier radius: each brightness states how
- * wide its own band is, and the ladder is their cumulative sum — the better reading of the three
- * numbers `spillRadius*` already hold.
- *
- * The old scheme said both things at once: a cone radius keyed on the initial tier, plus a separate
- * uniform band width for every step after it. Those double-count the falloff and disagree about which
- * is the distance limit. Here there is one statement — bright light carries 40 ft before it reads as
- * normal, normal carries 20, dim carries 10 — and the total reach is whatever that sums to. A Bright
- * spill runs 40 / 20 / 10 for 70 ft; a Normal spill runs 20 / 10 for 30 ft, with no separate rule
- * making it shorter.
- *
- * `floorTier` is `max(interiorTier + 1, TIER.DIM)` at the call site, and Dim is not a preference:
- * `globalLightCutoff` is the Dim threshold and `darknessFor` erases below it, so there is no rung
- * underneath for global illumination to reach.
- *
- * The contour step is still to come. This maps a distance to a tier; turning the field back into
- * polygons for `areas` is marching squares at each `until` boundary, deliberately not written until
- * the field itself has been looked at. The lighting decision stays with the levels overlay, so spill
- * supplies geometry and nothing else.
+ * The falloff ladder: how far each brightness carries before it steps down. Per-tier widths,
+ * cumulative: 40 / 20 / 10 gives 70 ft from Bright and 30 ft from Normal. `floorTier` is
+ * `max(interiorTier + 1, TIER.DIM)` at the call site.
  *
  * @param {number} spillTier
  * @param {number} floorTier
@@ -703,39 +506,14 @@ export function ladder(spillTier, floorTier, widthsFeet) {
 /**
  * Marching squares: the boundary of `dist < threshold`, as closed rings in scene pixels.
  *
- * @remarks
- * The step that hands the field back to the rest of the module as ordinary geometry: polygons drawn
- * from the field go into the underlying brightness model, so everything downstream reads spill the
- * way it already reads a drawn region — no new plumbing, and the levels overlay keeps making every
- * lighting call.
+ * Rings are nested discs, not annuli: `AT_LEAST` folds by `max`, so no differencing is needed.
  *
- * ## The rings are nested, not annular, and that is the whole reason there are no boolean ops here
+ * Vertices are keyed by lattice edge (`2·cell` horizontal, `+ 1` vertical), so two cells sharing
+ * a crossing agree exactly and chaining needs no tolerance.
  *
- * A caller wanting Bright / Normal / Dim bands is tempted to difference each contour against the one
- * inside it. It must not: spill folds as `AT_LEAST` (§3.4), so `max` already does that. Emit the
- * whole `d < 40` disc as Bright and the whole `d < 60` disc as Normal, and the fold produces Bright
- * in the middle and Normal in the annulus by itself. Differencing computes the same answer through
- * Clipper, which is where §3.4's slivers came from.
- *
- * ## Vertices are keyed by edge, not by position
- *
- * Chaining segments into rings by matching coordinates is the classic place a contour comes apart:
- * two cells compute the same crossing and land a float apart. Every crossing here lies on a known
- * lattice edge, so it is keyed by that edge's integer index — `2·cell + 0` for the horizontal link,
- * `+ 1` for the vertical. Two cells sharing an edge produce an identical key by construction, and the
- * chain is a `Map` walk with no tolerance in it.
- *
- * ## Where an unreachable neighbour puts the boundary
- *
- * Linear interpolation needs two finite values. Against `Infinity` — the far side of a wall, or
- * ground the ladder never reached — there is nothing to interpolate, so the crossing goes at the
- * midpoint of the two cell centres, which is the cell boundary and therefore where the wall is. A
- * deliberate rule, not a fallback: it is what makes a spill polygon stop on a wall rather than half a
- * cell short of or past it.
- *
- * Saddle cells (two opposite corners inside) are resolved on the average of all four corners, with
- * any `Infinity` making the centre count as outside — the conservative reading, and the one that
- * never joins two lobes that a wall separates.
+ * Against an unreachable (`Infinity`) neighbor the crossing goes at the cell boundary, which is where
+ * the wall is. Saddles resolve on the four-corner average; any `Infinity` counts the center as
+ * outside, so a wall never joins two lobes.
  *
  * @param {object} grid
  * @param {Float32Array} dist
@@ -749,7 +527,7 @@ export function contour(grid, dist, threshold) {
   const vertex = new Map();
   const next = new Map();
 
-  // Fraction along an edge at which the field crosses `threshold`. See the note above on Infinity.
+  // Fraction along an edge at which the field crosses `threshold`.
   const cut = (da, db) => {
     if (!Number.isFinite(da) || !Number.isFinite(db)) return 0.5;
     const span = db - da;
@@ -781,7 +559,7 @@ export function contour(grid, dist, threshold) {
       const left = x0 + (ix + 0.5) * cell;
       const top = y0 + (iy + 0.5) * cell;
 
-      // Edge index → key, registering the crossing point the first time it is asked for.
+      // Edge index → key, registering the crossing point on first use.
       const edge = (k) => {
         let key;
         let x;
@@ -840,8 +618,7 @@ export function contour(grid, dist, threshold) {
     }
   }
 
-  // Follow the successor map. Every crossing has exactly one outgoing and one incoming segment, so
-  // a walk from any unvisited vertex closes on itself.
+  // Each crossing has one outgoing and one incoming segment, so every walk closes.
   const rings = [];
   const seen = new Set();
   for (const start of next.keys()) {
@@ -877,39 +654,12 @@ export function tierAtDistance(steps, feet) {
 /**
  * Seed cells across an aperture, one cell inside the room.
  *
- * @remarks
- * Pushed off the wall by a full cell, so every seed is unambiguously on the room's side of the region
- * boundary {@link cutRegionBoundary} has just cut. Half a cell leaves the seed point's containing
- * cell decided by rounding, and a seed landing outside the room has no way back in. One cell is
- * 1.25 ft at the default resolution, so the field reads zero a foot inside the window rather than
- * exactly at it — conservative, and below anything the picture resolves.
- *
- * Sampled at half-cell spacing so no cell of a wide opening is missed, and de-duplicated because that
- * oversamples by construction.
- *
- * No blocked-cell test any more, and the doorway failure went with it: under blocked cells a seed
- * could land in the strip a flanking wall had eaten and be discarded, so an opening under three cells
- * wide produced `seeds: 0` and no spill. Walls are links now ({@link cutLinks}), no ground is eaten,
- * and a seed can only fail by being off the grid.
- *
- * The push decides the side across the opening; nothing decided it **along** the opening until
- * 2026-10-08. An end sample sits on the opening's endpoint, and where that endpoint is on a cell
- * boundary (a grid-snapped wall corner), rounding put its cell past the corner: outside the room, past
- * the wall the window ends at. That seed marched freely outside and drew a spill band round the
- * building's corner (DESIGN.md §3.4, "Seeds past the opening's end"). A cell now seeds only if its
- * center projects onto the opening and lies on its inward side; an opening too narrow to contain a
- * center keeps its midpoint's cell, as before.
- *
- * Nothing decided that a seed was inside the **room** until 2026-12-06 either. The one-cell push
- * assumed the opening sits on the region's outline, but `apertureInfo` probes half a square each
- * side, so a door standing up to that far outside the region still qualifies. Its seeds then landed
- * between the door and the outline, on the wrong side of the boundary {@link cutRegionBoundary} cut,
- * and the march ran out into the open: tent doors drawn a foot or two outside one region covering
- * every tent poured spill bands across the whole camp, curling round the other tents' outlines,
- * and cut each light there into pieces (DESIGN.md §3.4, "Seeds outside the room"). A seed now counts
- * only if its cell center is inside `region`, and the push goes deeper a cell at a time until one
- * is, as far as the group's `depth`: the distance at which `apertureInfo` found the room, so the
- * last try is answered by its own probe point.
+ * Pushed a full cell off the wall, so seeds are clearly inside the boundary
+ * {@link cutRegionBoundary} cut. Sampled at half-cell spacing, de-duplicated. A cell seeds only if its
+ * center projects onto the opening on the inward side (DESIGN.md §3.4, "Seeds past the opening's
+ * end") and lies inside `region`; otherwise the push goes a cell deeper, up to `depth`, where
+ * `apertureInfo` found the room (§3.4, "Seeds outside the room"). An opening too narrow to hold a
+ * cell center keeps its midpoint's cell.
  *
  * @param {object} grid
  * @param {{a: Point, b: Point, normal: Point, depth?: number}} opening
@@ -930,7 +680,7 @@ export function seedAperture(grid, { a, b, normal, depth = 0 }, region = null) {
     return (along >= 0) && (along <= length) && (across > 0);
   };
 
-  // Is this cell's center inside the room? Even-odd over the region's rings, as `containsPoint`.
+  // Is this cell's center inside the room? Even-odd, as `containsPoint`.
   const inRoom = (index) => {
     if (!region?.length) return true;
     const { x, y } = centerOf(grid, index);
@@ -939,8 +689,7 @@ export function seedAperture(grid, { a, b, normal, depth = 0 }, region = null) {
     return crossings % 2 === 1;
   };
 
-  // One push depth: the cells across the opening at that distance in, those on the opening and in the
-  // room kept, the midpoint's cell as the fallback for an opening too narrow to hold a cell center.
+  // One push depth: cells on the opening and in the room, with the midpoint's cell as fallback.
   const across = (push) => {
     const seeds = [];
     const seen = new Set();
@@ -961,9 +710,7 @@ export function seedAperture(grid, { a, b, normal, depth = 0 }, region = null) {
     return seeds;
   };
 
-  // A cell in first; deeper, a cell at a time, only while no seed has landed in the room. Capped at
-  // `depth`, the distance `apertureInfo` probed and found inside the room, so the last try is always
-  // answered by the probe's own point.
+  // A cell in, then deeper until a seed lands, capped at `depth`.
   const last = Math.max(grid.cell, depth);
   for (let push = grid.cell; ; push = Math.min(push + grid.cell, last)) {
     const seeds = across(push);
@@ -972,38 +719,12 @@ export function seedAperture(grid, { a, b, normal, depth = 0 }, region = null) {
 }
 
 /**
- * A speed field expressing the spill cone as anisotropy, not as a boundary.
+ * A speed field expressing the spill cone as anisotropy, not as a boundary. Direction belongs to
+ * travel, not seeds, so it is charged through `F`: `F = 1` within `halfAngle` of the inward
+ * normal, falling to `graze` at 90°. At `graze = 0.45`, five feet sideways costs eleven.
  *
- * @remarks
- * ## Why not a seed cost
- *
- * Sketched on 2026-08-27 as a seed cost — one line at seed time — which is wrong, and the reason is
- * what makes the cone awkward to express at all. Every seed sits in the opening, so the seeds do not
- * differ from one another by direction and there is no angle to charge them for. A cell hugging the
- * wall five feet to the side of a window is reachable in five feet of open floor whatever the seeds
- * cost, so raising a seed's value changes nothing — the march takes the minimum.
- *
- * Direction is a property of travel, so it has to be charged to travel. The eikonal equation already
- * has the term: `F`, the local speed. `|∇d| = 1/F` means distance accumulates faster wherever
- * `F < 1`, so making sideways ground slow is what makes sideways light dim.
- *
- * ## What it does
- *
- * `F = 1` within the half-angle of the window's inward normal, falling to `graze` at 90°. Light
- * leaving straight out is charged its true distance; light leaving along the wall face is charged
- * `1/graze` times its distance — at `graze = 0.45`, five feet of sideways travel costs eleven, and a
- * point beside a window is a tier down where before it was at full brightness for the whole first
- * band. That is the correct answer for the wrong-looking case pure geodesic distance produces.
- *
- * The angle stops being a hard wedge boundary the bands were computed outside of, and becomes where
- * the falloff starts. A probe argument rather than a setting: `spillAngle` was deleted with the old
- * construction, since nothing reads this while `graze` is 1.
- *
- * Known wart: θ is measured from the aperture geometrically, with no knowledge of walls, so a cell
- * 80° off the normal but lit by bending round a corner is still charged the grazing rate. The
- * alternative is propagating the path's own direction through the march, which averages angles badly
- * at a merging front. Left as-is until it is seen to matter — {@link fill} takes `graze` as a
- * parameter so the case can be judged rather than argued.
+ * θ is measured from the aperture without regard to walls, so light bending round a corner is still
+ * charged as grazing. A probe argument, not a setting: unused while `graze` is 1.
  */
 export function coneSpeed(grid, { a, b, normal, halfAngle, graze }) {
   const speed = new Float32Array(grid.size).fill(1);
@@ -1016,8 +737,7 @@ export function coneSpeed(grid, { a, b, normal, halfAngle, graze }) {
 
   for (let i = 0; i < grid.size; i++) {
     const p = centerOf(grid, i);
-    // Nearest point on the aperture segment — an area source, not a point (§7.2), so the angle comes
-    // from whichever part of the window the cell faces.
+    // Nearest point on the aperture: an area source (§7.2).
     let t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const vx = p.x - (a.x + abx * t);
@@ -1040,12 +760,8 @@ export function coneSpeed(grid, { a, b, normal, halfAngle, graze }) {
 /* -------------------------------------------- */
 
 /**
- * Everything above, for one window: grid, obstacles, seeds, speed, march.
- *
- * @remarks
- * The grid is the aperture's own bounding box grown by the ladder's reach, so cost scales with reach
- * squared rather than scene size. A 70 ft ladder at 25 px cells is a box about 112 cells on a side —
- * 12,500 cells, of which the march visits the reachable disc.
+ * Everything above, for one window: grid, obstacles, seeds, speed, march. A console probe;
+ * {@link fillRoom} ships. The grid is the aperture's box grown by the ladder's reach.
  *
  * @param {object} options
  * @param {{x: number, y: number}} options.a - Aperture endpoint
@@ -1073,9 +789,7 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
   const grid = makeGrid(rect, cell);
 
   const { links, edges, cut } = blockingLinks(grid, { surfaceCap });
-  // After the walls, not before. Both cut into the same link set and the operation is idempotent, so
-  // order does not change the result — but a region outline running along a wall then costs nothing,
-  // since those links are already cut.
+  // After the walls: links along a wall are already cut.
   const boundary = region ? cutRegionBoundary(grid, links, region) : 0;
 
   const seeds = seedAperture(grid, { a, b, normal }, region);
@@ -1115,21 +829,8 @@ export function fill({ a, b, normal, steps, region = null, halfAngle = null, gra
 }
 
 /**
- * A whole room in one march, seeded from every one of its windows at once.
- *
- * @remarks
- * The shipped entry point; {@link fill} is the single-aperture probe. One march per room (2026-08-27).
- *
- * The grid is the union of every aperture's bounding box grown by the ladder's reach, so a room with
- * four windows costs one field rather than four — and, more importantly, produces one set of
- * contours. Four fields on four separately-snapped lattices can disagree by a fraction of a cell
- * where they meet, and thin disagreeing polygons folding together is the sliver failure §3.4.1 was
- * written to end.
- *
- * `offset` per seed group is the head start that lets windows at different spill tiers share the
- * march: a Normal window in a Bright room's ladder seeds at the width of the Bright rung, so the
- * ladder reads Normal at its mouth. Cumulative widths are what make that exact rather than
- * approximate.
+ * A whole room in one march, seeded from every one of its openings: one set of contours. Each seed
+ * group's `offset` is its head start (see `spill.spillFor`).
  *
  * @param {object} options
  * @param {{a: object, b: object, normal: object, offset: number, depth?: number}[]} options.seedGroups
@@ -1157,9 +858,7 @@ export function fillRoom({ seedGroups, steps, region = null, surfaceCap = Infini
     maxY = Math.max(maxY, a.y, b.y);
   }
 
-  // The margin is not slack. `contour` can only close a ring that stays inside the lattice, and the
-  // march is capped at `reach`, so one cell of guaranteed-unreachable border is what makes every
-  // contour closed. Trimming it produces open polylines that read as garbage polygons.
+  // An unreachable border, so every contour closes.
   const pad = reach + 2 * cell;
   const grid = makeGrid(
     { x: minX - pad, y: minY - pad, width: maxX - minX + 2 * pad, height: maxY - minY + 2 * pad },
@@ -1209,5 +908,5 @@ export function tierAtPoint(result, point) {
   return tierAtDistance(result.steps, d / result.feetToPixels);
 }
 
-/** The tiers this file can produce, brightest first — for callers building width tables. */
+/** The tiers this file can produce, brightest first, for callers building width tables. */
 export const SPILL_TIERS = Object.freeze([TIER.BRIGHT, TIER.NORMAL, TIER.DIM]);

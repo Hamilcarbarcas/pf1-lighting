@@ -18,7 +18,7 @@ import * as tileLight from "../model/tile-light.mjs";
 import { isWriter } from "./scene-config.mjs";
 import { HUD_ID } from "./token-hud.mjs";
 
-/** Per-feature class (`reference_shared_css_class_dedup_trap`). */
+/** Per-feature class, so the Token HUD's styles never match here. */
 const MARKER = "pf1-lighting-tile-hud";
 
 const litBy = (doc) => companion.list(doc).find((record) => record.id === HUD_ID) ?? null;

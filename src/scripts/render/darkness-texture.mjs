@@ -1,22 +1,17 @@
 /**
  * Painting the model's tiers into Foundry's darkness-level texture. DESIGN.md §7.0.
  *
- * The renderer's other half expresses "this area is Dim" by synthesising a light source — an
- * object with an origin, a falloff, a wall sweep, a darkness band and a dozen uniforms — where
- * the model has a number. Every seam bug of 2026-08-23 was a property of `GlobalLightSource` that
- * a stand-in had failed to clone.
- *
  * Foundry has exactly one channel that takes a computed field directly:
  * `canvas.effects.illumination.darknessLevelMeshes`, a cached container rendered to a texture and
  * handed to every lighting *and vision* shader as `darknessLevelTexture`. That second word is why
  * this file exists. A region written here keeps its brightness through a vision source's paint, so
- * god's eye, *true seeing* and see-in-darkness still show the map's light levels instead of
- * flattening them — which a light fill structurally cannot do, because `vision.sight` is not gated
- * by `light.mask` and revealing is the same act as brightening (§4.5.1).
+ * god's eye, *true seeing*, and see-in-darkness still show the map's light levels instead of
+ * flattening them, which a light fill cannot do: `vision.sight` is not gated by `light.mask` and
+ * revealing is the same act as brightening (§4.5.1).
  *
  * ## Two meshes per region, and they answer different questions
  *
- * Core's own "Adjust Darkness Level" behaviour makes a pair, and so does this file
+ * Core's own "Adjust Darkness Level" behavior makes a pair, and so does this file
  * (`data/region-behaviors/adjust-darkness-level.mjs:68-85`):
  *
  * | Mesh | Container | Question |
@@ -26,45 +21,35 @@
  *
  * The second is created only where the answer is no. `#refreshDynamicIllumination`
  * (`groups/visibility.mjs:643-651`) walks that container and flips a mesh to `ERASE` when its
- * darkness level falls outside the global light's band — so a mesh there cuts the region out of
- * what global illumination lets a creature see, which is what a darkness should do to a
- * normal-sighted observer, while darkvision (from `vision.sight`) is untouched.
+ * darkness level falls outside the global light's band, cutting the region out of what global
+ * illumination reveals to a normal-sighted observer; darkvision (from `vision.sight`) is untouched.
  *
  * ## What this file draws, and what composites over it
  *
- * These meshes are the partition: one per merged ground region, opaque, flat. They are the base
- * layer and nothing here overlaps anything else here.
- *
- * Three other passes composite on top, and they are not in this file — `render/gradient.mjs` owns
- * the pool, `render/darkness-shaders.mjs` owns the order:
+ * These meshes are the partition: one per merged ground region, opaque, flat, never overlapping.
+ * Other passes composite on top; `render/darkness-shaders.mjs` owns the order:
  *
  * ```
  *   6      seam backstop            (retired; see backstopFor)
  *   4‥5    §3.4 spill gradients
  *   2‥3    these meshes             GROUND_SORT + level
- *   1      light contributions      MIN_COLOR — brightest wins
- *   0.5    ground halos             MIN_COLOR — only when the field blur is off
- *   0      clamps                   MAX_COLOR — darkest wins, drawn last
+ *   1      light contributions      MIN_COLOR: brightest wins
+ *   0.5    ground halos             MIN_COLOR: only when the field blur is off
+ *   0      clamps                   MAX_COLOR: darkest wins, drawn last
  * ```
  *
- * `MIN`/`MAX` on a darkness level are brightest-wins and darkest-wins per fragment, which is why
- * overlap is the mechanism rather than the hazard it was before §7.0 step 6.
+ * The whole container is blurred in one pass (§6.4.4, `render/texture-blur.mjs`). The only filter
+ * on an individual mesh is the `il` half's (§6.4.5), where alpha is the quantity.
  *
- * Since §6.4.4 the whole container is blurred in one pass, which softens every boundary in it —
- * see `render/texture-blur.mjs`. The only filter left on an individual mesh is the one on the `il`
- * half (§6.4.5), where alpha genuinely is the quantity.
- *
- * The texture is cleared to `canvas.environment.darknessLevel`, and since §7.0 step 6 the ground
- * covers the scene rect unconditionally, so that clear is unreachable, except under a
- * light-restricting roof, where every ground mesh fails core's depth test. The sky covers those
- * pixels instead (§6.2.12, {@link skyRegion}).
+ * The texture is cleared to `canvas.environment.darknessLevel`, which the ground covers except
+ * under a light-restricting roof, where every ground mesh fails core's depth test; the sky covers
+ * those pixels (§6.2.12, {@link skyRegion}).
  *
  * ## Duck-typing a Region
  *
  * `RegionMesh` wants a Region placeable; these are bare polygons. On a plain `PIXI.Geometry` it
- * takes bounds and hit tests from the vertex buffer itself, so the stub needs only three things, and
- * a missing one throws inside PIXI's render loop — once per frame, blacking the canvas out rather
- * than producing an attributable error. Enumerated in {@link regionStub}.
+ * takes bounds and hit tests from the vertex buffer itself, so the stub needs only three things
+ * ({@link regionStub}). A missing one throws inside PIXI's render loop, once per frame.
  */
 
 import { MODEL_MESH, MODULE_ID } from "../constants.mjs";
@@ -91,8 +76,8 @@ import * as fieldBlur from "./texture-blur.mjs";
 import { width as transitionWidth } from "./transition.mjs";
 
 /**
- * `AdjustDarknessLevelRegionBehaviorType.MODES.OVERRIDE` — the level *is* the number, rather
- * than a modifier on the scene's. The model has already resolved what the ground should be.
+ * `AdjustDarknessLevelRegionBehaviorType.MODES.OVERRIDE`: the level *is* the number, not a modifier
+ * on the scene's.
  */
 const MODE_OVERRIDE = 0;
 
@@ -101,17 +86,11 @@ const MODE_OVERRIDE = 0;
  *
  * @remarks
  * Core expresses "not lit by global light" as outside the global light's darkness band
- * (`visibility.mjs:646`), and going through its own test is what also sets `#needsContainment` —
- * a private field enabling the fence filter that keeps an `ERASE` blend inside the container.
- * Setting `blendMode` by hand skips that, so it's set both ways; see {@link syncBlend}.
+ * (`visibility.mjs:646`). Its own test also sets `#needsContainment`, the fence filter that keeps
+ * an `ERASE` blend inside the container, so the blend is set both ways ({@link syncBlend}).
  *
- * `-1` is below every possible band because `darkness.min` is an `AlphaField` and never negative
- * (`common/data/data.mjs:64`). The upper bound is unusable for this: its default is 1 and nothing
- * exceeds it.
- *
- * The value only ever reaches the band comparison. The erasing shader's fragment program writes
- * `vec4(1.0)` and never reads the level; the region's brightness is carried by the other mesh of
- * the pair.
+ * `-1` is below every band: `darkness.min` is an `AlphaField`, never negative
+ * (`common/data/data.mjs:64`). The erasing shader writes `vec4(1.0)` and never reads the level.
  */
 const ERASE_MODIFIER = -1;
 
@@ -119,11 +98,8 @@ const ERASE_MODIFIER = -1;
  * Modifier for a parked illumination mesh.
  *
  * @remarks
- * Zero rather than {@link ERASE_MODIFIER} because `#refreshDynamicIllumination` walks every child
- * of the container, visible or not, and a parked mesh left out of band would keep setting
- * `#needsContainment` and so keep the fence filter on for nothing. Zero is inside the default
- * band; a `darkness.min` raised above it costs one redundant filter and nothing more, since a
- * parked mesh does not draw.
+ * Zero, inside the default band: `#refreshDynamicIllumination` walks invisible children too, and a
+ * parked mesh out of band would keep the fence filter on for nothing.
  */
 const PARKED_MODIFIER = 0;
 
@@ -131,72 +107,37 @@ const PARKED_MODIFIER = 0;
 const pool = [];
 let used = 0;
 
-/** Cells the level merge collapsed on the last paint — see {@link mergeByLevel}. */
+/** Cells the level merge collapsed on the last paint. See {@link mergeByLevel}. */
 let merged = 0;
 
-/** Whether the last paint added a seam backstop — see {@link backstopFor}. */
+/** Whether the last paint added a seam backstop. See {@link backstopFor}. */
 let backstopped = false;
 
 /** The level the last paint gave the sky, or null for none. See {@link skyRegion}. */
 let skyLevel = null;
 
 /* -------------------------------------------- */
-/*  Ground softening (§6.4.2, reopened)         */
+/*  Ground softening (§6.4.2, §6.4.5)           */
 /* -------------------------------------------- */
 
 /**
- * Blur quality — how many passes the separable blur makes per axis.
- *
- * @remarks
- * Core uses 2 for its own darkness mesh (`adjust-darkness-level.mjs:71`) rather than
- * `CONFIG.Canvas.blurQuality`, which defaults to 4. Matched here: this is a soft boundary between
- * two flat values, not a bloom, and the second pass is already past visible improvement. Doubles
- * as a cost lever if the filter proves expensive.
+ * Blur passes per axis for the retired ground blur, as core's darkness mesh
+ * (`adjust-darkness-level.mjs:71`). Unused since §6.4.3.
  */
 const BLUR_QUALITY = 2;
 
-/**
- * A §3.4 spill band is not blurred at all — it is a gradient mesh. DESIGN.md §7.0 step 5.
- *
- * @remarks
- * Three settings lived here and all three are gone: a spill-specific softening multiplier, a blur
- * pass count and a blur tap count. Each tried to make a falloff read as a gradient by filtering
- * flat stripes, and the last found why none could:
- * `PIXI.BlurFilter(strength, quality, resolution, kernelSize)` spreads a fixed number of taps
- * across its width rather than adding more, so a wide blur samples five points eleven pixels apart
- * and produces a staircase. Raising the taps to 15 helped and still bounded the result at the
- * number of stripes underneath, because a blur softens a boundary between two levels and cannot
- * invent one between them.
- *
- * `render/gradient.mjs` draws the falloff as one mesh with a level per vertex instead, which the
- * rasteriser interpolates per fragment. Spill cells an umbra did not clamp are skipped here — see
- * {@link mergeByLevel} — so nothing in this file feathers them.
+/*
+ * A §3.4 spill band is not blurred: it is a gradient mesh (`render/gradient.mjs`, §7.0 step 5).
  */
 
 /**
  * Detach any blur left on a ground mesh, and keep the one on its erase partner in step.
  *
  * @remarks
- * Only the darkness-level mesh, never the illumination one. `entry.il` answers a binary question
- * — does global light reveal this region — by being in or out of a band
- * (`visibility.mjs:643-651`), and its fragment program writes `vec4(1.0)` without reading a level.
- * Blurring a mesh whose only content is "yes" gives a soft-edged yes, which is a partially
- * transparent boundary rather than a softer one. The reveal edge stays hard; that is §6.4.2's
- * `eraseDisabled` experiment, a separate question from this one.
- *
- * Detached at zero, not zeroed. A `PIXI.BlurFilter` at strength 0 still costs a filtered render
- * pass — extra texture allocation, a blit out and a blit back — per mesh per container render.
- * `filters = null` costs nothing.
- *
- * Registration goes through `canvas.addBlurFilter` (via `createBlurFilter`) so the strength stays
- * in world units and is re-derived on zoom. Re-adding an existing filter is safe: `blurFilters` is
- * a `Set` and `addBlurFilter` recomputes from `_configuredStrength`.
+ * The ground blur is retired (§6.4.3): a mesh's alpha fade can soften a boundary between two
+ * levels but never invent one between them, and §6.4.4 blurs the composited field instead.
  */
 function syncFilter(entry) {
-  // The ground blur is retired, since §6.4.3. It was the only softening here that was not a
-  // gradient: a `PIXI.BlurFilter` fades a mesh's alpha to reveal what is beneath, which can soften
-  // a boundary between two levels but — per §7.0 step 5 — can never invent one between them.
-  // §6.4.4 blurs the composited field instead, in one pass.
   const dl = entry.dl;
   if (dl && !dl._destroyed && dl.filters?.length) dl.filters = null;
 
@@ -204,30 +145,15 @@ function syncFilter(entry) {
 }
 
 /**
- * Soften the reveal boundary — the last hard edge on the map. DESIGN.md §6.4.5.
+ * Soften the reveal boundary. DESIGN.md §6.4.5.
  *
  * @remarks
- * Reported 2026-08-27 as a hard border between a light and a dark source where the darkness
- * overrides the light, appearing only where global illumination is brighter than Dim. That second
- * half names the mechanism. `darknessFor` sets `erase` when a region is darker than
- * `globalLightCutoff()`, which is the Dim threshold; an erasing region gets a second mesh in
- * `canvas.visibility.vision.light.global.meshes`, blended `ERASE`, cutting it out of what global
- * illumination reveals. That container is not the darkness-level texture, so §6.4.4's field blur
- * cannot reach it — and it only matters where global light is actually revealing, which is exactly
- * "brighter than Dim".
+ * An erasing region's second mesh cuts it out of what global illumination reveals, in a container
+ * the field blur cannot reach, so its edge stays hard wherever global light is brighter than Dim.
+ * The mesh carries coverage (`vec4(1.0)`, blended `ERASE`), so a blurred rim is a partial reveal:
+ * the one place blurring alpha is right rather than a stand-in for a gradient.
  *
- * §6.4.2a recorded this as permanent, on the grounds that revelation is yes-or-no rather than a
- * level, and `create()` refused to blur these meshes because a soft-edged yes is a partially
- * transparent boundary rather than a softer one.
- *
- * The sign was backwards. The quantity this mesh carries is coverage: it writes `vec4(1.0)` and
- * composites `ERASE`, so a blurred rim is a partially transparent erase — a partial reveal, a
- * gradient in exactly the variable the boundary is made of. The one place in this module where
- * blurring alpha is correct rather than a substitute for a gradient, which is why it survives
- * §6.4.3's removal of every other filter.
- *
- * Matched to the field blur's strength so the reveal boundary and the brightness boundary fade over
- * the same distance; they are one edge to look at.
+ * Matched to the field blur's strength: the reveal and brightness boundaries are one edge.
  */
 function syncEraseFilter(entry) {
   const mesh = entry.il;
@@ -337,10 +263,7 @@ function makeErasingMesh(RegionMesh) {
  * A cell's outer ring and holes as Clipper paths.
  *
  * @remarks
- * A near-twin of `paint.mjs`'s function of the same name, kept separate for the reason
- * `geometry.mjs`'s header gives about `field.mjs`: the two call sites want the same conversion at
- * different moments in the pipeline, and sharing it would create a dependency between the umbra
- * pass and the texture for the sake of six lines.
+ * A near-twin of `paint.mjs`'s, kept separate to avoid coupling the umbra pass and the texture.
  */
 function cellPaths(cell) {
   const paths = [toClipperPath(cell.polygon, CLIPPER_SCALE)];
@@ -355,62 +278,30 @@ function cellPaths(cell) {
  * Union every cell that resolves to the same darkness level into one region.
  *
  * @remarks
- * Required by the blur, and the fix for the halo (2026-08-24).
+ * Cells partition by treatment (§6.1), not brightness, so abutting cells can share a level: inside
+ * an umbra a darkness disc stays its own `dark` cell while the ambient around it is cut to the same
+ * Dark. One brightness is one region. Level, not tier: Dark and Supernatural Dark share a level
+ * (`TIER_TO_DARKNESS`), the difference carried by the darkness source's overlay, and `erase`
+ * derives from the level too.
  *
- * The model's cells partition the scene by treatment (§6.1), not by brightness, so two abutting
- * cells can carry an identical level. Inside an umbra that is the normal case: `applyShadows`
- * skips any cell already at or below the clamp, so a darkness disc stays its own `dark` cell while
- * the surrounding ambient is cut to the same Dark by the shadow. Two meshes, one brightness, one
- * exact shared boundary.
- *
- * Unblurred that is invisible — both meshes are opaque and abut exactly. Blurred it is not: a
- * `BlurFilter` fades a mesh's alpha at its rim, both fade at the shared edge, and neither covers it
- * fully, so the composite there is partly the container's clear colour
- * (`canvas.environment.darknessLevel`). On a lit map that clear is much brighter than either
- * neighbour and shows through as a bright ring around every darkness inside a shadow. The tell was
- * that the rings appeared on ground uniformly dark on both sides: a feather cannot brighten a
- * boundary between two equal values, so whatever showed through had to come from underneath.
- *
- * Merging removes the boundary rather than papering over it, and is the honest geometry — a region
- * at one brightness is one region, and the split into two cells was an artefact of how the field
- * arrived at the answer.
- *
- * Level, not tier. Dark and Supernatural Dark share a level by design (`TIER_TO_DARKNESS`), and
- * the difference between them is carried by the darkness source's own overlay rather than this
- * texture, so merging them loses nothing. `erase` derives from the level too, so a merged group
- * has one answer for that as well.
- *
- * Cost is one Clipper union per distinct level, at most five, and usually one or two. Groups of
- * a single cell skip Clipper entirely — which is the common case on a scene with no umbra.
+ * One Clipper union per distinct level (at most five); single-cell groups skip Clipper.
  *
  * @param {{polygon: PIXI.Polygon, holes?: PIXI.Polygon[], tier: number}[]} cells
  * @returns {{outer: PIXI.Polygon, holes: PIXI.Polygon[], level: number, erase: boolean}[]}
  */
 function mergeByLevel(cells) {
   const groups = new Map();
-  // §7.0 step 5. A spill band the umbra left alone is drawn by its window's gradient mesh, which
-  // covers the same ground continuously; painting the flat version too would put a stripe back over
-  // the ramp. A band the umbra clamped is a constant again and belongs here, landing above the
-  // gradient in the sort — that overpainting is what saves re-cutting the gradient's geometry every
-  // time a token moves. See `render/gradient.mjs`.
+  // §7.0 step 5: an unclamped spill band is its gradient mesh. A clamped one is a constant and paints
+  // here, above the gradient, which saves re-cutting the gradient as a token moves.
   const skipSpill = gradient.isActive();
   for (const cell of cells) {
     if (skipSpill && cell.spill === true && cell.clamped !== true) continue;
-    // A ring needs three points to enclose anything; earcut on fewer yields no triangles and a
-    // mesh that silently draws nothing.
+    // Fewer than three points: earcut yields no triangles.
     if (!(cell?.polygon?.points?.length >= 6)) continue;
     if (cell.tier === undefined) continue;
     const { level, erase } = darknessFor(cell.tier);
-    // Part of the key, not a passenger. Two cells at one level merge because the boundary between
-    // them is an artefact, but a feathered cell and a hard-edged one at the same level are two
-    // treatments and unioning them would have to pick one. They rarely meet in practice — an
-    // ambient area whose tier equals its surroundings emits no cell at all (`domainNeedsCell`) —
-    // so this costs nothing and cannot silently blur a wall.
+    // Part of the key: a hard-edged and a feathered cell are two treatments.
     const hardEdge = cell.hardEdge === true;
-    // `spill` is no longer part of the key. It was, while a band took a wider feather than ordinary
-    // ground and merging the two would have had to pick a width. Everything reaching here now takes
-    // the same one: an un-clamped band is skipped above, a clamped one is a flat region like any
-    // other.
     const key = `${level}|${hardEdge ? 1 : 0}`;
     let group = groups.get(key);
     if (!group) groups.set(key, (group = { level, erase, hardEdge, cells: [] }));
@@ -429,9 +320,7 @@ function mergeByLevel(cells) {
 
     const paths = [];
     for (const cell of group.cells) paths.push(...cellPaths(cell));
-    // `pftNonZero` over outer rings and their oppositely-wound holes together, which is what
-    // `union` already does — a hole survives the union unless another cell fills it, which is
-    // the correct answer in both directions.
+    // `union` is `pftNonZero` over outers and opposite-wound holes: a hole survives unless filled.
     for (const ring of groupRings(fromClipperPaths(union(paths), CLIPPER_SCALE))) {
       out.push({ outer: ring.outer, holes: ring.holes, level, erase, hardEdge });
     }
@@ -481,56 +370,26 @@ function eraseUnion(regions) {
 }
 
 /**
- * A scene-wide region at the darkest level present, to sit under every seam.
+ * A scene-wide region at the darkest level present, to sit under every seam. Retired.
  *
  * @remarks
- * The second half of the halo fix, for the case {@link mergeByLevel} cannot reach: two regions at
- * different levels, both darker than the container's clear colour. Merging does not apply — they
- * really are different brightnesses — but their shared boundary still shows the clear through the
- * seam once both rims are blurred, and on a lit map the clear is brighter than either. A Dim region
- * abutting a Dark one on Normal-lit ground is the case.
- *
- * A backstop removes the possibility rather than the instance. Sorting is descending by level
- * (`illumination-effects.mjs:106-110`), so the darkest child draws first: a region at `max(level)`
- * covering the scene rect lands underneath everything, covered by every other mesh's opaque
- * interior. Only what a seam reveals changes — the darkest level present instead of the scene's
- * own. That biases every soft boundary slightly dark, the right direction: one side of any such
- * boundary is the darker value, so the seam reads as part of the feather rather than a line of its
- * own.
- *
- * Three things it deliberately is not:
- *
- * - Not `erase`. The illumination half of a pair cuts global light out of a region, and a
- *   scene-wide one would cut it out of the map. This mesh makes no claim about revelation.
- * - Not a claimant. Its `rings` stay empty so `region.document.testPoint` answers false and
- *   `canvas.effects.getDarknessLevel` never returns its level. Core walks the children backwards
- *   and returns the first that claims the point (`effects.mjs:391-396`), so the backstop would
- *   only be reached where no cell covers the point — and there the honest answer is the scene's
- *   own darkness, which the clear already gives.
- * - Not present unless it can do something. No blur, or a single level, means no seam to fill and
- *   the mesh is pure cost.
+ * It filled the seam two separately blurred meshes left between them. With the ground opaque to its
+ * edges (§6.4.3) and covering the scene rect (§7.0 step 6) there is no seam, so this returns null;
+ * the rest is kept for reading before a per-mesh filter returns. Never `erase`, never a claimant.
  *
  * @param {{level: number}[]} regions
  * @returns {object|null}
  */
 function backstopFor(regions) {
-  // Nothing left to back up, since §6.4.3. This existed for one failure: two blurred meshes fading
-  // at a shared boundary, neither covering it, letting the container's clear colour through as a
-  // bright seam. With the blur gone the meshes are opaque to their own edges and there is no seam
-  // to fill — and §7.0 step 6 made the ground cover the scene rect unconditionally, so the clear is
-  // unreachable anyway. Kept as a guarded no-op rather than deleted: the two reasons are worth
-  // reading before reintroducing a filter here.
   return null;
   // eslint-disable-next-line no-unreachable
   if (regions.length < 2) return null;
-  // Every region hard-edged means nothing is blurred, so there is no fade for a backstop to
-  // catch — an ambient-area-only scene (§10.7) with the softening still switched on.
+  // Every region hard-edged: nothing is blurred.
   if (regions.every((region) => region.hardEdge)) return null;
 
   let level = -Infinity;
   for (const region of regions) if (region.level > level) level = region.level;
-  // One level across the whole scene: {@link mergeByLevel} has already made those a single
-  // region, so there is no seam for a backstop to sit under.
+  // One level: {@link mergeByLevel} has made it one region.
   if (regions.every((region) => region.level === level)) return null;
 
   const rect = canvas?.dimensions?.sceneRect;
@@ -560,7 +419,7 @@ function backstopFor(regions) {
  * container's clear color: `canvas.environment.darknessLevel`, which is the scene's raw number, not
  * the tier the model quantized it to, and knows nothing of §4.4c.
  *
- * Not a claimant, for {@link backstopFor}'s reason. It does carry `erase`: on a roof it stands in for
+ * Not a claimant (see `apply`). It does carry `erase`: on a roof it stands in for
  * the outdoor `ambient` cell, and that cell cuts global light's reveal wherever it does. Its erase
  * mesh runs roof-only; `darkness-shaders`' `illumination` class says why it cannot be unbounded.
  *
@@ -588,9 +447,8 @@ function skyRegion(tier) {
  *
  * @remarks
  * `Canvas#blurFilters` is a `Set` the canvas walks on every zoom to rescale each member
- * (`board.mjs:1670`). Core clears it on teardown, but a pool dropped by {@link stale} — where
- * `canvasTearDown` did not run before the layers were rebuilt — would leave filters in it whose
- * meshes are gone, rescaled forever and holding their GPU textures.
+ * (`board.mjs:1670`). Core clears it on teardown, but a pool dropped by {@link stale} would leave
+ * filters in it with their meshes gone, holding GPU textures.
  */
 function dropFilter(entry) {
   if (entry?.eraseBlur) {
@@ -613,11 +471,8 @@ function dropFilter(entry) {
  * Re-sync every pooled mesh's filter and repaint the container.
  *
  * @remarks
- * Wired to the setting's `onChange` through `soften.setGroundRefresh`. Deliberately does not
- * recompute the field or re-initialise any source: the filter is a property of an already-drawn
- * mesh, so the whole change is a `filters` assignment and a cached-container invalidation. That is
- * what makes this affordable where §6.4.2's geometric feather was not — that one rebuilt 41 cells
- * into 166 meshes on every repaint.
+ * Wired to the setting's `onChange` through `soften.setGroundRefresh`. Recomputes neither the field
+ * nor any source: a `filters` assignment and a cached-container invalidation.
  */
 export function refreshFilters() {
   if (!canvas?.ready) return 0;
@@ -627,8 +482,7 @@ export function refreshFilters() {
     syncFilter(entry);
     touched++;
   }
-  // The gradient meshes take the same anti-aliasing blur off the same setting and live in the same
-  // container, so one refresh covers both rather than two settings hooks racing.
+  // The gradient meshes share the setting and the container: one refresh, no racing hooks.
   touched += gradient.refreshFilters();
   refresh();
   return touched;
@@ -642,9 +496,7 @@ export function refreshFilters() {
  * Everything `RegionMesh` and its shaders read off a Region, enumerated in one place.
  *
  * @remarks
- * Listed rather than discovered. A stub that satisfies the constructor but not a later reader
- * throws inside the render loop, so adding the next missing property when it crashes costs a canvas
- * blackout and a reload per property.
+ * Listed rather than discovered: a missing reader throws inside the render loop.
  *
  * | Property | Read by |
  * | --- | --- |
@@ -654,14 +506,10 @@ export function refreshFilters() {
  *
  * `bounds` and `containsPoint` come from the geometry's buffers (`regions/mesh.mjs:237-263`), and
  * `_updateBuffers` is called only on a `RegionGeometry`. `testPoint` answers `false` while the entry
- * is parked, so
- * `canvas.effects.getDarknessLevel()` never reports a level from a mesh that is not drawing.
+ * is parked, so `canvas.effects.getDarknessLevel()` never reports a mesh that is not drawing.
  */
 function regionStub(entry) {
-  // Even-odd across outer and holes together, not "inside the outer ring". A point in an ambient
-  // cell's hole is inside a darkness, and answering `true` there makes
-  // `canvas.effects.getDarknessLevel()` report the ambient level over a darkness — the exact
-  // inversion, in the one place a caller cannot notice.
+  // Even-odd across outer and holes: a point in an ambient cell's hole is inside a darkness.
   const inside = (point) =>
     entry.active && containsPoint(entry.rings, { x: point.x, y: point.y });
 
@@ -670,10 +518,8 @@ function regionStub(entry) {
     document: {
       testPoint: inside,
 
-      // Required; its absence throws once per frame, since `_preRender` destructures it unguarded.
-      // A getter, because the pool reuses an entry as sky or ground from one paint to the next. Was
-      // unbounded for every mesh, which passed the roof test everywhere and painted each room onto
-      // its roof (§6.2.12).
+      // `_preRender` destructures it unguarded. A getter: a pooled entry is sky or ground per paint,
+      // and only the sky may pass the roof test (§6.2.12).
       get elevation() {
         return entry.sky ? SKY_ELEVATION : GROUND_ELEVATION;
       },
@@ -685,18 +531,10 @@ function regionStub(entry) {
  * Triangulate a cell into the buffers `RegionGeometry` exposes, updating them in place.
  *
  * @remarks
- * Holes are the point. `PIXI.utils.earcut(vertices, holeIndices, 2)` takes them natively, which is
- * what lets an `ambient` cell stay a single mesh — "the scene, less every darkness on it" is one
- * outer ring with N holes, and that shape is the whole reason §6.2.1's annulus splitting existed. A
- * mesh does not need it; a light source did. Every full-width horizontal artefact of 2026-08-23
- * came from those cuts, so removing them is the fix rather than making the seams meet better.
+ * `PIXI.utils.earcut(vertices, holeIndices, 2)` takes holes natively, so an `ambient` cell is one
+ * outer ring with N holes and one mesh. Clipper's holes are already wound as earcut wants.
  *
- * Clipper already emits holes wound opposite to their outer, which is what earcut wants, so the
- * rings pass through untouched.
- *
- * Buffers are updated rather than replaced so the pool never churns GPU allocations. PIXI re-uploads
- * on `Buffer#update` and grows the underlying store when the data outgrows it
- * (`GeometrySystem#updateBuffers`), so a cell changing vertex count needs nothing special.
+ * Buffers are updated in place; PIXI grows the store as needed (`GeometrySystem#updateBuffers`).
  */
 function setGeometry(entry, outer, holes) {
   let points = outer.points;
@@ -720,8 +558,7 @@ function setGeometry(entry, outer, holes) {
   entry.holes = holeIndices?.length ?? 0;
 
   entry.geometry.getBuffer("aVertexPosition").update(new Float32Array(points));
-  // Uint32 unconditionally: v13 requires WebGL2, where 32-bit indices are core, and a buffer
-  // that changed integer width between rebuilds would need the geometry rebound.
+  // Uint32 always: WebGL2 has 32-bit indices, and a changed width would need the geometry rebound.
   entry.geometry.getIndex().update(new Uint32Array(indices));
 
   entry.bounds.copyFrom(outer.getBounds());
@@ -767,8 +604,7 @@ function create(index) {
 
   const entry = {
     active: false,
-    // Outer first, then holes — the argument order `containsPoint` wants and the order the
-    // geometry was built in.
+    // Outer first, then holes, as `containsPoint` and the geometry want.
     rings: [],
     level: null,
     erase: false,
@@ -777,20 +613,18 @@ function create(index) {
     holes: 0,
     geometry,
     bounds: new PIXI.Rectangle(),
-    /** This entry's ground-softening filter, or null while the setting is 0. */
+    /** The retired ground blur; never set now, cleared by {@link dropFilter}. */
     blur: null,
     /** Is this the scene-wide seam backstop rather than a region? {@link backstopFor} */
     backstop: false,
     /** Is this the sky, the one mesh that reaches a roof? {@link skyRegion} */
     sky: false,
-    /** Is this boundary architecture rather than a light falloff? {@link syncFilter} */
+    /** Is this boundary architecture rather than a light falloff? */
     hardEdge: false,
   };
   entry.stub = regionStub(entry);
 
-  // Not core's shader, and the difference is one getter: `SortableDarknessRegionShader` splits the
-  // sort key from the painted level so the backstop can be pinned below the gradient meshes
-  // (§7.0 step 5). Everything else about it is core's.
+  // Core's shader plus one getter: `SortableDarknessRegionShader` splits the sort key from the level.
   entry.dl = new RegionMesh(entry.stub, custom.sortable);
   // Core's erasing shader plus a roof-only switch the sky needs (§6.2.12); off, it is core's.
   const ErasingRegionMesh = erasingMeshClass(RegionMesh);
@@ -803,9 +637,6 @@ function create(index) {
     mesh.shader.mode = MODE_OVERRIDE;
     mesh.visible = false;
   }
-  // The blur is opt-in and lives on `entry.dl` only — see {@link syncFilter}. Previously a flat
-  // refusal on the grounds that §6.2 wants suppressor edges sharp, which was right for the reveal
-  // boundary and got applied to the brightness one by association.
   syncFilter(entry);
 
   dlContainer.addChild(entry.dl);
@@ -824,7 +655,7 @@ function take(index) {
  * @remarks
  * The layers are rebuilt on every scene draw, so a pool held across one points at meshes destroyed
  * with their parent. `canvasTearDown` normally clears it first, but hook order is not guaranteed
- * and the failure is silent — a full pool of dead meshes paints nothing and reports itself healthy.
+ * and the failure is silent: a pool of dead meshes paints nothing and reports itself healthy.
  * Checking the first entry is enough: they attach and detach together.
  */
 function stale() {
@@ -842,16 +673,14 @@ function park(entry) {
   entry.rings = [];
   entry.level = null;
   entry.erase = false;
-  // Sticky per-entry state across pool reuse is this project's recurring pooling bug
-  // (`HARD_EDGES`, 2026-08-23). `apply` reassigns it too; clearing here keeps a parked entry from
-  // telling `refreshFilters` it is something it is no longer going to be.
+  // Per-entry state is cleared so `refreshFilters` never reads a parked entry's old role.
   entry.backstop = false;
   entry.sky = false;
   entry.eraseOnly = false;
   entry.hardEdge = false;
   entry.dl.visible = false;
   entry.il.visible = false;
-  // Invisible is not enough on its own — see {@link PARKED_MODIFIER}.
+  // Invisible is not enough: see {@link PARKED_MODIFIER}.
   entry.il.shader.modifier = PARKED_MODIFIER;
   entry.il.shader.roofOnly = false;
   syncBlend(entry.il);
@@ -876,18 +705,8 @@ function syncBlend(mesh) {
  * Debug switch: paint brightness but never cut global illumination's reveal.
  *
  * @remarks
- * An A/B for one specific confusion, added 2026-08-23. Every region painted darker than Dim gets a
- * second mesh in the visibility mask, blended `ERASE`, removing it from what global light reveals
- * (`groups/visibility.mjs:643-651`). That boundary is binary and lives in a different container
- * from the brightness, so the §6.4.1 blur cannot touch it and a darkness disc can keep a hard rim
- * while every other transition on the map is soft.
- *
- * The distinguishing experiment, since the two candidate causes need opposite fixes: turn the erase
- * off and see whether the disc softens. If it does, the reveal boundary is the culprit; if not, the
- * blur is not reaching the texture at all.
- *
- * Not a setting — with this on, a darkness on a globally-lit map stops being dark, which is the
- * whole thing §7.0 exists to fix.
+ * An A/B for a hard rim on a darkness: if it softens with the erase off, the reveal boundary is the
+ * cause. Not a setting: with this on, a darkness on a globally lit map stops being dark.
  */
 let eraseDisabled = false;
 /** The inputs of the last completed geometry pass. */
@@ -906,50 +725,33 @@ function apply(
 ) {
   if (eraseDisabled) erase = false;
   entry.active = true;
-  // Empty for the backstop and the sky, on purpose. `rings` is what `regionStub`'s `testPoint`
-  // answers from, and a scene-wide claimant would put its level in front of `getDarknessLevel` for
-  // any point no cell covers. See {@link backstopFor}. Empty for an erase-only entry too: its
-  // ground mesh is not drawn, so it claims no level.
+  // Empty for the backstop, the sky, and an erase-only entry: `testPoint` answers from `rings`, and a
+  // scene-wide claimant would answer `getDarknessLevel` where no cell covers the point.
   entry.rings = backstop || sky || eraseOnly ? [] : holes?.length ? [outer, ...holes] : [outer];
   entry.level = level;
   entry.erase = erase;
   entry.backstop = backstop;
   entry.sky = sky;
   entry.eraseOnly = eraseOnly;
-  // Assigned unconditionally, like every other per-entry flag. A pooled entry carrying `hardEdge`
-  // from a previous rebuild and reused for an ordinary darkness would silently lose its feather —
-  // the fourth instance of this project's recurring pooling bug, after `animation`, `HARD_EDGES`
-  // and `HIDDEN`.
+  // Assigned unconditionally, like every per-entry flag of a pooled entry.
   entry.hardEdge = hardEdge;
 
   setGeometry(entry, outer, holes);
 
-  // Cheap, and covers the one case `refreshFilters` cannot: an entry created while the setting was
-  // zero, then painted after it was raised. A parked mesh needs no sync — PIXI skips an invisible
-  // child before it reaches the filter stack. Order matters: `backstop` is read inside, so it has
-  // to be assigned above.
+  // For an entry created before the field blur was on. After `erase`, which it reads.
   syncFilter(entry);
 
   // An erase-only entry carries the illumination mesh alone; see {@link eraseUnion}.
   entry.dl.visible = !eraseOnly;
   entry.dl.shader.modifier = level;
-  // Where this mesh sits in the container's draw order. The ladder lives in
-  // `render/darkness-shaders.mjs` and is the composition rule for the whole texture (§7.0 step 6).
-  // Sorting is descending, so the biggest number draws first and sits at the bottom. Ground cells
-  // take `GROUND_SORT + level`, keeping their old relative order — irrelevant anyway, since they
-  // partition space — and leaving the two bands below free for the light and clamp passes, which
-  // must composite over finished ground. The backstop goes under everything, the spill gradients
-  // it exists to sit beneath included.
+  // Draw order (`render/darkness-shaders.mjs`, §7.0 step 6), descending: the biggest draws first.
   entry.dl.shader.sortLevel = sky ? SKY_SORT : backstop ? BACKSTOP_SORT : GROUND_SORT + level;
-  // `getDarknessLevel` reads the uniform, which `_preRender` writes only when the mesh is drawn
-  // (`effects.mjs:395`). Setting it here keeps a point query correct on the tick the cell was
-  // painted rather than one frame behind.
+  // `getDarknessLevel` reads the uniform, which `_preRender` writes only on draw (`effects.mjs:395`).
   entry.dl.shader.uniforms.darknessLevel = level;
 
   entry.il.visible = erase;
   entry.il.shader.modifier = erase ? ERASE_MODIFIER : PARKED_MODIFIER;
-  // The sky erases on roofs only. Scene-wide, it would cut global light's reveal out of every area
-  // brighter than the sky, and nothing un-erases. See {@link skyRegion}.
+  // The sky erases on roofs only ({@link skyRegion}).
   entry.il.shader.roofOnly = sky;
   syncBlend(entry.il);
 }
@@ -961,8 +763,7 @@ function apply(
 /**
  * Paint a set of cells, replacing whatever was painted before.
  *
- * Cells are merged by resolved level first — see {@link mergeByLevel}, which is load-bearing
- * for the ground blur and not merely a tidy-up.
+ * Cells are merged by resolved level first ({@link mergeByLevel}).
  *
  * @param {{polygon: PIXI.Polygon, holes?: PIXI.Polygon[], tier: number}[]} cells
  * @param {object} [options]
@@ -995,7 +796,7 @@ export function paint(cells, { sky } = {}) {
   for (const region of regions) region.erase = false;
   regions.push(...erased);
 
-  // Underneath everything, and only when the blur can produce a seam for it to fill.
+  // Retired: null ({@link backstopFor}).
   const backstop = backstopFor(regions);
   if (backstop) regions.push(backstop);
   backstopped = !!backstop;
@@ -1045,14 +846,11 @@ export function clear() {
  * Ask the container to re-render and re-sort.
  *
  * @remarks
- * `force`, because `hasDynamicDarknessLevel` is a child count and these children are pooled: they
- * stay attached while parked, so the count never reaches zero and never proves anything either way.
- * It also marks the vision mask dirty when global light is active, which is what carries an `ERASE`
- * change through.
+ * `force`: `hasDynamicDarknessLevel` is a child count, and pooled children stay attached. It also
+ * marks the vision mask dirty under global light, carrying an `ERASE` change through.
  *
- * Deliberately not a `canvas.perception.update` call: the renderer makes exactly one at the end of
- * its rebuild, and adding a second here is how the last cycle of self-triggering rebuilds started
- * (see `renderer.rebuild`).
+ * Not a `canvas.perception.update`: the renderer makes one per rebuild, and a second here
+ * self-triggers rebuilds (`renderer.rebuild`).
  */
 function refresh() {
   canvas.effects?.illumination?.invalidateDarknessLevelContainer(true);
@@ -1062,10 +860,8 @@ function refresh() {
  * Destroy every mesh. Scene teardown only.
  *
  * @remarks
- * Guarded, because the containers these live in belong to the canvas layers and are rebuilt on
- * every scene change — so by the time this runs the meshes may already be destroyed. Dropping the
- * references is the part that has to happen; `destroy()` is a courtesy to the GPU buffers when this
- * gets there first.
+ * Guarded: the containers are rebuilt on every scene change, so the meshes may already be gone.
+ * Dropping the references is what matters.
  */
 export function dispose() {
   lastPaint = null;
@@ -1088,17 +884,11 @@ export function dispose() {
  * Which pooled mesh claims a point, and what the rendered texture actually says there.
  *
  * @remarks
- * `canvas.effects.getDarknessLevel` and the shader do not read the same thing, and that gap hides a
- * whole class of bug. The JS query walks these meshes calling `region.document.testPoint` — a ring
- * test on the polygon — and returns a shader uniform. Every shader that cares samples
- * `texture2D(darknessLevelTexture, …)`, which is the polygon after earcut, rasterisation and the
- * container's sort. A mesh whose geometry failed to triangulate, or that never rendered, answers
- * the first and not the second.
+ * `canvas.effects.getDarknessLevel` ring-tests each mesh's polygon and returns a uniform; shaders
+ * sample `darknessLevelTexture`, the polygon after earcut, rasterization, and the sort. A mesh that
+ * failed to triangulate or never rendered answers the first and not the second.
  *
- * Worth having because the difference is invisible from every other angle: the model is right, the
- * cell is right, the point query is right, and the screen is wrong.
- *
- * `pixel` costs a GPU→CPU readback, so this is a console tool and nothing else may call it.
+ * `pixel` costs a GPU→CPU readback: console only.
  *
  * @param {number} [x]
  * @param {number} [y]
@@ -1116,8 +906,7 @@ export function meshAt(x, y) {
       rings: entry.rings.length,
       holes: entry.holes,
       vertices: entry.vertices,
-      // Zero here with the point inside the polygon is the failure this readout exists for:
-      // earcut produced nothing, so the mesh claims ground it never paints.
+      // Zero with the point inside: the mesh claims ground it never paints.
       triangles: entry.triangles,
       visible: entry.dl.visible,
       inBounds: entry.bounds.contains(point.x, point.y),
@@ -1137,7 +926,7 @@ export function meshAt(x, y) {
     point: { x: Math.round(point.x), y: Math.round(point.y) },
     // What the meshes claim.
     claims,
-    // What the JS query answers — `effects.mjs:391-396`.
+    // What the JS query answers (`effects.mjs:391-396`).
     queried: canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: GROUND_ELEVATION.top }),
     // What the shaders actually sample. Disagreeing with `queried` is the finding.
     pixel,
@@ -1151,27 +940,21 @@ export function meshAt(x, y) {
  * Read the texture along a horizontal line through the cursor. The boundary discriminator.
  *
  * @remarks
- * Written to end a question that cost several rounds: an edge looks hard — is it hard in the
- * brightness field, or is something else drawing over it? Those need opposite fixes and the map
- * cannot be asked which.
- *
- * Every layer that can put a visible edge on screen is either in this texture or not:
+ * Is a hard-looking edge in the brightness field, or drawn over it? Every layer that can put a visible edge on screen is either in this texture or not:
  *
  * | In it, softened by §6.4.4's field blur | Not in it |
  * | --- | --- |
  * | ground cells, spill, light zones, halos, clamps | a light's coloration mesh |
  * | | a darkness source's own disc and rim |
  * | | the visibility mask, binary by nature |
- * | | the `il` erase meshes — §6.4.5 blurs those separately |
+ * | | the `il` erase meshes, which §6.4.5 blurs separately |
  *
  * Hover the edge, call this, read `biggestStep`. A ramp means the field is smooth and the hard edge
- * belongs to the right-hand column — chase it there, not here. A step means the blur is not
- * reaching that boundary, which is this file's problem.
+ * belongs to the right-hand column. A step means the blur is not reaching that boundary.
  *
- * One `extract.pixels` call for the whole strip rather than one per sample: a readback is a GPU→CPU
- * stall, and forty of them would take longer than the frame being measured.
+ * One `extract.pixels` call for the whole strip: each readback is a GPU→CPU stall.
  *
- * @param {number} [length=200] - Width of the transect in screen pixels, centred on the cursor
+ * @param {number} [length=200] - Width of the transect in screen pixels, centered on the cursor
  * @param {number} [samples=21]
  */
 export function transect(length = 200, samples = 21) {
@@ -1204,8 +987,7 @@ export function transect(length = 200, samples = 21) {
     at: { x: Math.round(point.x), y: Math.round(point.y) },
     screenPixels: width,
     values,
-    // The number that answers it. A field blurred over `transitionWidth` cannot produce a big jump
-    // between neighbouring samples; a step in the texture is exactly that.
+    // A field blurred over `transitionWidth` cannot jump far between neighboring samples.
     biggestStep: +biggest.toFixed(3),
   };
   console.error(`${MODULE_ID} | transect`, report);
@@ -1216,8 +998,7 @@ export function transect(length = 200, samples = 21) {
  * Debug readout.
  *
  * @remarks
- * Reports the sample alongside the pool because "the mesh exists" and "the texture carries its
- * value" are different claims, and only the second is what any shader sees.
+ * Reports the sample alongside the pool: only what the texture carries reaches a shader.
  */
 export function status(x, y) {
   const point =
@@ -1225,12 +1006,9 @@ export function status(x, y) {
 
   const report = {
     painted: used,
-    // Cells the level merge collapsed. Above zero is what keeps the blur honest: every one was a
-    // boundary between two meshes at the same brightness, and blurring such a boundary shows the
-    // container's clear colour through the seam (§6.4.2a). Inside an umbra, normally several.
+    // Cells the level merge collapsed; inside an umbra, normally several.
     merged,
-    // The second half of the same fix — a scene-wide mesh at the darkest level, under every
-    // seam. Only present with the blur on and more than one level in play.
+    // Always false: the backstop is retired.
     backstopped,
     // §6.2.12: what a light-restricting roof reads. Null means no sky was painted, and a roof then
     // shows the container's clear color rather than the outdoor tier.
@@ -1238,14 +1016,12 @@ export function status(x, y) {
     pooled: pool.length,
     erasing: pool.filter((e) => e.active && e.erase).length,
     levels: pool.filter((e) => e.active).map((e) => e.level),
-    // Above zero is observable proof that the ambient complement is one mesh rather than a stack of
-    // full-width strips — the difference §6.2.1's splitting used to force.
+    // Above zero: the ambient complement is one mesh with holes.
     holes: pool.reduce((sum, e) => sum + (e.active ? e.holes : 0), 0),
     triangles: pool.reduce((sum, e) => sum + (e.active ? e.triangles : 0), 0),
-    // The ground's softening is one blur on the whole container now — `render.blur()` reports it.
+    // Zero: the ground's softening is the container blur, reported by `render.blur()`.
     blurred: pool.filter((e) => e.active && e.dl?.filters?.length).length,
-    // §6.4.5 — erasing regions whose *reveal* boundary is softened. Should equal `erasing` while
-    // the field blur is on; below it means the last hard edge on the map is back.
+    // §6.4.5: should equal `erasing` while the field blur is on.
     eraseBlurred: pool.filter((e) => e.active && e.il?.filters?.length).length,
     blurStrength: pool.find((e) => e.blur)?.blur?.blur ?? null,
     stageScale: canvas?.stage?.scale?.x ?? null,
@@ -1253,7 +1029,7 @@ export function status(x, y) {
     dlChildren: canvas?.effects?.illumination?.darknessLevelMeshes?.children?.length ?? null,
     ilChildren: canvas?.visibility?.vision?.light?.global?.meshes?.children?.length ?? null,
     sceneDarkness: canvas?.environment?.darknessLevel ?? null,
-    // What Foundry itself reports at the point — the read-back that proves the texture took.
+    // What Foundry reports at the point.
     sampled: canvas?.ready
       ? canvas.effects.getDarknessLevel({ x: point.x, y: point.y, elevation: GROUND_ELEVATION.top })
       : null,
@@ -1273,21 +1049,18 @@ const hidden = new Map();
  * The layers that can draw an edge this texture does not contain.
  *
  * @remarks
- * Resolved lazily rather than captured, because every one of them is rebuilt on a scene draw.
+ * Resolved lazily: each is rebuilt on a scene draw.
  */
 const LAYERS = {
-  // A light's colour, clipped to its cell by `RENDER_SHAPE`. The clip boundary is a polygon edge
-  // and its feather is `edgeSoftness`, which is a different and much smaller number than
-  // `transitionWidth` — so a colour edge can be sharp across a brightness boundary that is not.
+  // A light's color, clipped to its cell by `RENDER_SHAPE` and feathered by `edgeSoftness`, much
+  // smaller than `transitionWidth`.
   coloration: () => canvas?.effects?.coloration,
-  // A `PointDarknessSource`'s own disc, drawn only for Supernatural Dark (§6.4.1). Its rim is
-  // `darknessPadding`, a third mechanism again.
+  // A `PointDarknessSource`'s own disc, Supernatural Dark only (§6.4.1); rim `darknessPadding`.
   darkness: () => canvas?.effects?.darkness,
-  // Light *illumination* meshes. Inert under §7.0 step 6, which withholds their contribution — so
-  // if the line vanishes with these hidden, the withholding is not working.
+  // Light *illumination* meshes, inert under §7.0 step 6: a line vanishing with these hidden means
+  // the withholding is not working.
   lights: () => canvas?.effects?.illumination?.lights,
-  // The vision mask and fog. Binary by nature, and the one layer whose edges are *supposed* to be
-  // hard — but §6.4.5 softens the reveal boundary inside it, so it is worth being able to exclude.
+  // The vision mask and fog, binary by nature; §6.4.5 softens the reveal boundary inside.
   visibility: () => canvas?.visibility,
 };
 
@@ -1295,14 +1068,8 @@ const LAYERS = {
  * Hide one rendering layer, to find which one owns a visible edge.
  *
  * @remarks
- * Built after `transect` proved the field was smooth and the line was still there. At that point
- * the question is no longer whether the gradient is right but which layer is drawing over it, and
- * every candidate is a separate mechanism with its own softening: a light's coloration has
- * `edgeSoftness`, a darkness disc has `darknessPadding`, the vision mask has none by design.
- * Indistinguishable by eye, immediate by bisection.
- *
- * Purely visual and entirely reversible — nothing is recomputed, so a layer switched off and on
- * leaves no trace.
+ * For when `transect` shows a smooth field and the line remains. Visual and reversible: nothing is
+ * recomputed.
  *
  * @param {string|null} [layer] - A key of {@link LAYERS}; `null` or omitted restores everything
  * @returns {object} What is hidden now

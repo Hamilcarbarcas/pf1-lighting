@@ -1,5 +1,5 @@
 /**
- * Overlapping lights do not stack their colour. DESIGN.md §6.4.9.
+ * Overlapping lights do not stack their color. DESIGN.md §6.4.9.
  *
  * A light source draws three layers. Two of them, background and illumination, blend `MAX_COLOR`
  * (`base-light-source.mjs:68-82`), so where two lights overlap the brighter one wins. The third,
@@ -13,8 +13,8 @@
  * never against the map, and `MAX_COLOR` there means exactly "the strongest tint per channel wins".
  * A single light is unchanged, since `max(black, tint)` is the tint.
  *
- * The cost is in mixed colours: a red light over a blue one gives each channel's maximum, a magenta
- * brighter than either but dimmer than `SCREEN` gives. Same-coloured lights, the common case, simply
+ * The cost is in mixed colors: a red light over a blue one gives each channel's maximum, a magenta
+ * brighter than either but dimmer than `SCREEN` gives. Same-colored lights, the common case, simply
  * stop adding.
  *
  * The lever is the layer's `blendMode`, which `#createMeshes` copies onto the mesh when it builds it

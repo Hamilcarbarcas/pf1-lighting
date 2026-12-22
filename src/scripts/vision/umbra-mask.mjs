@@ -1,87 +1,33 @@
 /**
- * Painting the umbra by withholding revelation, not by re-rendering. DESIGN.md §4.3, §7.0.
+ * Paints the umbra by withholding revelation, not by re-rendering. DESIGN.md §4.3, §7.0.
  *
- * A mask, not a light. The obvious construction treats an umbra as a suppressor region: inject it
- * into `field()`, let the renderer cut the lights and fill at the clamp tier. Accurate, and the
- * wrong layer — wall line-of-sight is smooth during motion, so the question is what Foundry does
- * that this would not (2026-08-23).
+ * A mask, not a light: moving a token redraws a mask but never rebuilds a light source (§9.5).
+ * Per-scene facts belong in sources, per-observer facts in masks.
  *
- * Moving a token re-runs that token's own sweep and redraws a mask. It never touches a light
- * source. §9.5 measured that source construction dominates this module's cost, so hanging umbra off
- * the field would put the most expensive operation behind the most frequent event — roughly 10 ms
- * per frame of observer movement, untunable, because the work is real.
- *
- * The principle: per-scene facts belong in sources, per-observer facts belong in masks. An umbra is
- * per-observer by definition.
- *
- * `vision.light.mask` is assigned to the `mask` property of the `vision.light` container
- * (`visibility.mjs:404` — added as a child and set as the mask in one line, easy to read straight
- * past). So:
+ * `vision.light.mask` is the `mask` of `vision.light` (`visibility.mjs:404`), so:
  *
  * ```
  * visible  =  (light.sources ∪ light.global ∪ light.cached)  ∩  light.mask   ∪   sight
  * ```
  *
- * `light.sources` is the union of every light on the scene and is not observer-relative, which
- * looked fatal — a lit room beyond a darkness is drawn there by its own torch. It is not, because
- * that union is intersected with `light.mask`: keep the umbra out of the mask and the room stops
- * being revealed, however brightly its torch burns.
+ * Keeping the umbra out of `light.mask` stops a lit room beyond a darkness from being revealed by
+ * its own torch. `vision.sight` is not gated by `light.mask` (`visibility.mjs:408`, `:579`), so
+ * darkvision sees through the umbra with no branch.
  *
- * Darkvision falls out with no branch. `vision.sight` is a separate union drawn from
- * `visionSource.shape`, ungated by `light.mask` (`visibility.mjs:408`, `:579`), so withholding only
- * light perception blinds ordinary sight to a Dark umbra and leaves darkvision seeing through it —
- * §4.3's rule, obtained from Foundry's structure rather than by testing senses.
+ * Core is handed an empty polygon and the trimmed contribution is drawn here with
+ * `beginHole`/`endHole`, the only way a fully enclosed umbra survives (an `ERASE` child is
+ * ignored by the stencil; a single-contour `drawShape` fills holes back in). It is drawn during
+ * the refresh, before fog commits; see {@link drawPending}.
  *
- * Two mechanisms tried and rejected, both instructive.
+ * A mask hides; it cannot dim. The clamp tier picks the mechanism:
  *
- * An `ERASE`-blended child of the mask: the obvious way to subtract, and it adds instead.
- * `vision.light.mask` is the `mask` property of `vision.light`, and PIXI renders a Graphics mask
- * through the stencil buffer, which ignores blend modes entirely. The umbra went into the stencil
- * as ordinary coverage, so the region it was meant to hide became the one region reliably revealed.
- * Core's `vision.darkness` gets away with `ERASE` by being a child of `vision`, composited to a
- * texture — not the same thing one level down.
+ * | Clamp | Mechanism |
+ * | --- | --- |
+ * | below `SIGHT_TIER` | this file hides |
+ * | `SIGHT_TIER` and above | `render/paint.mjs` dims |
  *
- * Swapping in a trimmed polygon and letting core draw it: nearly right, failing in exactly one
- * case. `light − umbra` yields a ring with a hole whenever the umbra is fully surrounded, and
- * `drawShape` takes a single contour, so keeping the largest ring fills the hole back in — a dark
- * umbra vanished while wholly enclosed and reappeared the moment any part of it reached the rim of
- * the light polygon. Reported 2026-08-23 with exactly that signature. The first version's comment
- * called dropping a ring the conservative error; it is the opposite, since a dropped hole
- * over-reveals.
- *
- * So core is handed an empty polygon and the mask contribution is drawn here instead, with
- * `beginHole`/`endHole` — the only version that survives a fully enclosed umbra.
- *
- * And it must be drawn during the refresh, not after. `refreshVisibility` ends by committing fog,
- * and the commit renders the whole `vision` container, so a contribution added once the method has
- * returned is correct on screen and invisible to exploration. That cost fog of war entirely for a
- * while (2026-08-24); see {@link drawPending}.
- *
- * It hides, it does not dim — a mask is binary. A limitation, but not the whole story: hiding and
- * dimming answer different questions, and this file was briefly deleted-in-place on the mistaken
- * belief that they were the same one.
- *
- * The division with `render/paint.mjs`, corrected 2026-08-23: the two compose, and the clamp tier
- * decides which does the work.
- *
- * | Clamp | Mechanism | Why |
- * | --- | --- | --- |
- * | below `SIGHT_TIER` | this file hides | Dark means the observer perceives nothing there; withholding the reveal is the honest render |
- * | `SIGHT_TIER` and above | the texture dims | Dim means they can see, so hiding would overstate the rule |
- *
- * They also overlap harmlessly on a Dark clamp, and usefully: the mask removes the region from
- * light perception while the texture still writes the tier, so a darkvision observer — whose
- * `vision.sight` is not gated by `light.mask` — gets the region revealed and rendered dark, which
- * neither mechanism produces alone.
- *
- * The wrong version stood this file down entirely whenever the texture was active, reasoning that
- * hiding beats dimming so the two cannot compose. True of one region, irrelevant here: a region's
- * clamp picks its mechanism, so the conflict never arises.
- *
- * Neither dims a region lit by a light source. The texture governs the background only, and a
- * light's mesh composites over it with `MAX_COLOR`, so Dim-clamped torchlight is still unexpressed.
- * Dark-clamped torchlight is fine, the mask removing the light's contribution outright (the
- * illumination layer is masked by the vision texture).
+ * On a Dark clamp both apply: a darkvision observer sees the region, rendered dark. Neither dims a
+ * region lit by a light source: Dim-clamped torchlight is unexpressed.
  */
 
 import {
@@ -176,12 +122,8 @@ export const isPatched = () => patched;
 /**
  * Per-source contributions awaiting the `visibilityRefresh` hook, or null between refreshes. Each
  * entry is `{rings, preview, layer}`: the trimmed rings, whether core would have drawn this
- * source's polygon into the `.preview` graphics rather than the live ones, and which layer.
- *
- * @remarks
- * Module-scoped rather than closed over per call, so {@link drawPending} can be a plain listener
- * registered once and a refresh that throws before the hook leaves nothing for the next one to
- * draw.
+ * source's polygon into the `.preview` graphics, and which layer. Module-scoped so
+ * {@link drawPending} is one listener registered once.
  */
 let pending = null;
 
@@ -208,14 +150,7 @@ function freshPass() {
   };
 }
 
-/**
- * The umbra paths that actually hide something from this observer.
- *
- * @remarks
- * Only regions the observer cannot see at all. `SIGHT_TIER` is the dimmest tier ordinary sight
- * works in, so a Dim-clamped umbra is left alone — the observer can see there, and hiding it would
- * be a worse error than not dimming it.
- */
+/** The umbra paths that hide something from this observer: clamps below `SIGHT_TIER` only. */
 function blockingPaths(source) {
   const paths = [];
   for (const region of regionsFor(source)) {
@@ -237,8 +172,7 @@ function blockingPaths(source) {
  */
 function trim(polygon, removed) {
   if (!polygon?.points?.length || !removed.length) return null;
-  // One `difference` handles every region at once: Clipper unions the clip set under non-zero fill,
-  // so no separate union pass is needed.
+  // One `difference` for every region: Clipper unions the clip set under non-zero fill.
   const remaining = difference([toClipperPath(polygon, CLIPPER_SCALE)], removed);
   return fromClipperPaths(remaining, CLIPPER_SCALE);
 }
@@ -325,18 +259,14 @@ function coverageAt(elevation) {
 }
 
 /**
- * §4.3.3: queue this observer's revealed rings. Each layer's reveals lose whatever lies beyond that
- * layer's range (and, for light perception, §4.3's umbra), in one `difference` per layer. Withheld
- * regions do **not** apply (decided 2026-10-08): they carve what the observer sees of the ground, a
- * reveal is something its provider has already resolved as seen, and a roof's reveal lost to the
- * ground umbras of the walls beneath it showed as dark wedges across the roof. They are drawn into the `.preview` graphics, which show but which
- * fog's commit hides (`perception/fog.mjs:346-358`), so a reveal is never explored. A blinded source
- * reveals nothing; a layer with no range reveals nothing on that layer.
+ * §4.3.3: queue this observer's revealed rings, less whatever lies beyond each layer's range (and,
+ * for light perception, the umbra). Withheld regions do not apply: a reveal is already resolved as
+ * seen. Drawn into `.preview`, which fog's commit hides (`perception/fog.mjs:346-358`), so a reveal
+ * is never explored. A blinded source, or a layer with no range, reveals nothing.
  *
- * A light-layer reveal tagged with an `elevation` (a raised surface's height) is also kept to the
- * light that reaches that height: lights at or above it, or everything when global light reaches
- * roofs. Visibility is planar, so without this a lamp inside a building counted as lighting its
- * revealed roof, and the roof showed exactly over the lamp's footprint (found 2026-10-08).
+ * A light-layer reveal with an `elevation` is kept to light that reaches that height (lights at or
+ * above it, or everything when global light reaches roofs); otherwise a lamp inside a building would
+ * light its roof.
  */
 function queueReveals(source) {
   if (!revealed.hasProviders() || source.isBlinded) return;
@@ -360,22 +290,15 @@ function queueReveals(source) {
       lastPass.revealedSight++;
     }
   } catch (error) {
-    // Fail closed for reveals: a fault reveals nothing, and the rest of the pass is unaffected.
+    // Fail closed: reveal nothing.
     console.error("PF1 Lighting | reveal trim failed", error);
   }
 }
 
 /**
- * Draw one observer's trimmed light perception into the mask, holes included.
- *
- * @remarks
- * `beginHole`/`endHole` is the reason this is done by hand — see the header. Same even-odd
- * reasoning as the umbra overlay: a ring wound against the largest one is a hole, and filling it is
- * the bug this replaced.
- *
- * Each outer is followed by its own holes. PIXI attaches a hole to the last shape drawn
- * (`GraphicsGeometry.drawHole`), so drawing every outer first put every hole on the last outer and
- * left holes in the others uncut (DESIGN.md §4.3.2, defect 1).
+ * Draw one observer's trimmed rings into the mask, holes included. Each outer is followed by its own
+ * holes: PIXI attaches a hole to the last shape drawn (`GraphicsGeometry.drawHole`; §4.3.2,
+ * defect 1).
  */
 function drawTrimmed(mask, rings, color = 0xffffff) {
   mask.beginFill(color, 1);
@@ -395,12 +318,9 @@ function drawTrimmed(mask, rings, color = 0xffffff) {
 }
 
 /**
- * Would core draw this source's light perception into `light.mask.preview`?
- *
- * @remarks
- * Core's own predicate for the live mask (`groups/visibility.mjs:585`), negated. Preview graphics are
- * hidden while fog commits (`perception/fog.mjs:346-358`), so a contribution drawn into the live mask
- * instead would explore what only a preview or a blinded source saw (DESIGN.md §4.3.2, defect 2).
+ * Would core draw this source's light perception into `light.mask.preview`? Core's live-mask
+ * predicate (`groups/visibility.mjs:585`), negated, so a preview or blinded source explores nothing
+ * (§4.3.2, defect 2).
  */
 function drawsToPreview(source) {
   return !(source.lightRadius > 0) || source.isBlinded || source.isPreview;
@@ -411,18 +331,6 @@ function sightDrawsToPreview(source) {
   return !(source.radius > 0) || source.isBlinded || source.isPreview;
 }
 
-/**
- * Substitute trimmed light perception for the duration of one visibility refresh.
- *
- * @remarks
- * A prototype patch, and a second wrapper on `refreshVisibility` alongside `clip.patchVisibility` —
- * deliberately separate rather than merged, the two answering different questions on different
- * sides of the module's layering. Merging them would mean `render/` importing from `vision/`.
- *
- * `source.light` is a plain assigned property (`point-vision-source.mjs:232`), restored in a
- * `finally`. `los` is never touched, which matters: the umbra is computed from `los` and cached on
- * its identity, so modifying it would invalidate the cache that produced the modification.
- */
 /** Identity of every input is enough: each is replaced when it changes. */
 const sameCarve = (a, b) => (a.light === b.light) && (a.shape === b.shape) && (a.collected === b.collected)
   && (a.keep === b.keep) && (a.umbrae === b.umbrae);
@@ -543,6 +451,11 @@ function coveredRings(group) {
   return rings;
 }
 
+/**
+ * Substitute trimmed light perception for one visibility refresh. Separate from
+ * `clip.patchVisibility` so `render/` never imports from `vision/`. `source.light` and `shape`
+ * are restored in a `finally`; `los` is never touched, since the umbra cache keys on it.
+ */
 export function applyPatch() {
   if (patched) return;
   const proto = foundry.canvas.groups?.CanvasVisibility?.prototype;
@@ -566,8 +479,7 @@ export function applyPatch() {
     // Swap one property for EMPTY and queue its trimmed rings; core then draws nothing for it.
     const substitute = (source, property, rings, layer, preview) => {
       swapped.push([source, property, source[property]]);
-      // Core is given nothing to draw for this source; the trimmed version is drawn below, only a
-      // hand-drawn contribution being able to carry holes.
+      // Core draws nothing; the trimmed version, with holes, is drawn in {@link drawPending}.
       source[property] = EMPTY;
       if (!rings.length) {
         lastPass.emptied++;
@@ -609,8 +521,7 @@ export function applyPatch() {
         // §4.3.4: the part of the view fog must not explore, split off into the preview graphics.
         ({ light, keptLight, sight, keptSight } = carveFor(source, collected, unexplored.collect(source)));
       } catch (error) {
-        // A geometry fault must never stop the canvas drawing its visibility. Failing open leaves
-        // the pre-umbra picture rather than a broken one.
+        // Fail open: the pre-umbra picture.
         console.error("PF1 Lighting | umbra mask trim failed", error);
         light = sight = null;
         keptLight = keptSight = [];
@@ -631,7 +542,7 @@ export function applyPatch() {
     try {
       obstructed.publish(obstructedSets);
     } catch (error) {
-      // Failing open: obstructed ground keeps whatever the mask last held, and the carve is unaffected.
+      // Fail open: the obstructed mask keeps its last contents.
       console.error("PF1 Lighting | obstructed mask update failed", error);
     }
 
@@ -644,55 +555,31 @@ export function applyPatch() {
     try {
       return original.apply(this, args);
     } finally {
-      // `shape` is swapped for this one call only, and nothing that reads it for another purpose
-      // runs inside it (§4.3.2; the §6.2.4 hazard is a persistent clip).
+      // `shape` is swapped for this call only (§4.3.2; §6.2.4 is about a persistent clip).
       for (const [source, property, polygon] of swapped) source[property] = polygon;
-      // The draw happens in `visibilityRefresh`, mid-call — see {@link drawPending}. What is left
-      // here is dropping anything the hook did not consume, so a throw before the hook cannot leave
-      // stale rings for the next refresh.
+      // Drop anything the hook did not consume.
       pending = null;
     }
   };
 
-  // Ordering is the point of using the hook. Core calls `visibilityRefresh` immediately before its
-  // `endFill`s and before `canvas.fog.commit()` (`groups/visibility.mjs:588-606`), the only window
-  // where a contribution to `vision.light.mask` is both inside the fill and visible to fog.
+  // `visibilityRefresh` fires before core's `endFill`s and `canvas.fog.commit()`
+  // (`groups/visibility.mjs:588-606`): inside the fill and visible to fog.
   Hooks.on("visibilityRefresh", drawPending);
   Hooks.on("canvasTearDown", () => carveWorker.reset());
 }
 
 /**
- * Draw the trimmed light perception this refresh computed, into the mask core is still filling.
+ * Draw this refresh's trimmed rings into the mask core is still filling.
  *
- * @remarks
- * This used to run in the wrapper's `finally`, and that broke fog of war (found 2026-08-24, reported
- * as non-darkvision tokens clearing no fog at all and darkvision tokens clearing only their
- * darkvision radius).
- *
- * `refreshVisibility` ends with `if ( commitFog ) canvas.fog.commit()`, and `commit()` renders the
- * whole `vision` container, masked by `vision.light.mask` (`perception/fog.mjs:330-355`). Drawing
- * after `original` returned put the contribution in after that snapshot. The mask is a persistent
- * `LegacyGraphics`, so the screen was right from the next frame onward and only the exploration
- * texture was wrong — which is why it survived every visual check. A deferred write is invisible to
- * everything except the one consumer that reads mid-call.
- *
- * The symptoms follow from what was left in the mask at commit time. Each swapped source had been
- * handed {@link EMPTY}, so light perception contributed nothing, and `vision.sight` — a sibling of
- * `vision.light`, and so unmasked — was all fog ever saw. A token with no darkvision has
- * `visionSource.radius === 0` and draws no sight FOV, so it explored nothing; a token with
- * darkvision explored its darkvision radius and no further.
- *
- * `commitFog` is unaffected by the swap: core sets it from
- * `lightRadius > 0 && !blinded && !isPreview`, never from what the polygon contains, so an empty
- * shape still schedules the commit. That is why fog updated at all rather than freezing, which
- * would have been a much louder failure.
+ * Must run before `canvas.fog.commit()`, which renders `vision` masked by `vision.light.mask`
+ * (`perception/fog.mjs:330-355`). Drawn after it, the screen is right but fog explores only
+ * `vision.sight`. See DESIGN.md Appendix D.
  *
  * @param {CanvasVisibility} visibility
  */
 function drawPending(visibility) {
   const entries = pending;
-  // Consume only what this module's wrapper set on this call. A `visibilityRefresh` raised from
-  // anywhere else finds nothing, and the `finally` clears it if this was never reached.
+  // Only what the wrapper set on this call; any other `visibilityRefresh` finds nothing.
   pending = null;
   if (!entries?.length) return;
 
@@ -701,13 +588,12 @@ function drawPending(visibility) {
 
   for (const { rings, preview, layer, reveal, unexplored: kept } of entries) {
     const isLight = layer === withheld.LAYERS.LIGHT;
-    // Core's routing for this source, so a preview or blinded source's view shows without
-    // exploring. See {@link drawsToPreview}. Reveals always go to preview (§4.3.3).
+    // Core's routing ({@link drawsToPreview}). Reveals always go to preview (§4.3.3).
     const graphics = isLight ? vision.light?.mask : vision.sight;
     const target = preview ? graphics?.preview : graphics;
     if (!target) continue;
     try {
-      // The mask is a stencil and ignores colour; `vision.sight` is read by its red channel.
+      // The mask is a stencil and ignores color; `vision.sight` is read by its red channel.
       drawTrimmed(target, rings, isLight ? 0xffffff : SIGHT_FILL);
       if (reveal) {
         if (isLight) lastPass.drawnRevealLight++;
@@ -735,19 +621,9 @@ export const lastPassReport = () => ({ ...lastPass });
 /**
  * Console readout.
  *
- * @remarks
- * The per-observer geometry is here because a bare pass/fail counter cannot separate the several
- * ways this goes quiet: a bounded `lightRadius` bounding the trim, a wall making the umbra genuinely
- * short, or every region resolving to Dim and being left alone deliberately.
- *
- * `holes` is worth watching. A dark umbra fully enclosed by a dim one produces exactly one, and
- * mishandling it is what made an enclosed umbra vanish.
- *
- * `drawn` must equal `trimmed`. They differ only if the `visibilityRefresh` hook did not reach
- * {@link drawPending} — the shape the fog-of-war bug had, and the shape it would have again if
- * anything swallowed that hook. The screen looks correct either way. The same holds per layer
- * (`drawnLight`/`trimmedLight`, `drawnSight`/`trimmedSight`). A trim that removed everything is
- * `emptied`, not `trimmed`, having nothing to draw.
+ * `drawn` must equal `trimmed` (and per layer); a gap means `visibilityRefresh` did not reach
+ * {@link drawPending}, which looks correct on screen but breaks fog. A trim that removed everything
+ * is `emptied`, not `trimmed`. `holes` is nonzero for an enclosed umbra.
  */
 export function status() {
   const observers = [];
@@ -763,13 +639,11 @@ export function status() {
       withheldSight: collected.sight.length,
       lightRadius: Math.round(source.lightRadius ?? 0),
       losRadius: Math.round(source.los?.config?.radius ?? 0),
-      // Foundry returns `los` itself when unconstrained, so true means light perception is
-      // scene-wide and cannot be limiting the shadow.
+      // True when light perception is unconstrained and cannot limit the shadow.
       lightIsLos: source.light === source.los,
       regions: regions.length,
       clamps: regions.map((r) => r.clamp),
-      // Only regions below `SIGHT_TIER` hide anything. `blocking: 0` with `regions > 0` is the
-      // documented Dim limitation rather than a fault.
+      // Only regions below `SIGHT_TIER` hide; `blocking: 0` with `regions > 0` is the Dim limit.
       blocking: regions.filter((r) => r.clamp < SIGHT_TIER).length,
     });
   }
@@ -784,8 +658,7 @@ export function status() {
     unexploredProviders: unexplored.list(),
     observers,
     // Not observer-relative: such a light draws its full polygon into `light.mask`
-    // (`visibility.mjs:542-546`), and drawing a separate contribution does not remove it. A
-    // non-zero count here is the remaining known hole in this approach.
+    // (`visibility.mjs:542-546`). A known gap.
     visionProvidingLights: [...(canvas?.effects?.lightSources ?? [])].filter(
       (s) => s.active && s.data?.vision
     ).length,

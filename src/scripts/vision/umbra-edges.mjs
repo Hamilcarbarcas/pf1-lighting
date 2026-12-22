@@ -1,29 +1,13 @@
 /**
  * Sight edges derived from the model, not from source shapes. DESIGN.md §4.3, §4.5.2.
  *
- * `PointDarknessSource#_createEdges` can only trace `this.shape`, the suppressor's raw polygon.
- * That is wrong in three ways which reduce to one mistake — where a darkness is is not where a
- * darkness is in effect:
+ * `PointDarknessSource#_createEdges` traces only the raw polygon, but where a darkness is in effect
+ * differs: daylight cancels parts (§4.1.2), and a two-band suppressor (§3.3.1) casts two strengths.
+ * So edges come from `field()` cells, unioned per umbra rank first (cells tile a darkness, and
+ * their shared boundaries are not real). Union holes are real and emitted.
  *
- *   - A region annihilated by a daylight (§4.1.2) must cast nothing. Raw shapes cast it anyway;
- *     the model knows the slice is cancelled and the edges never heard.
- *   - A two-band suppressor (§3.3.1) should cast a weaker umbra from its rim than its core. One
- *     source, two tiers, one polygon.
- *   - "One orb, one umbra strength" is not a rule anywhere, only an artefact of tracing a circle.
- *
- * `field()` already computes the right answer — effective regions with breakers subtracted, each
- * carrying a resolved tier — so the edges come from cells.
- *
- * Two traps. Cells must be unioned per tier before emitting: `reduced` and `dark` cells tile a
- * suppressor's effective region between them, so emitting each cell's outline would put edges on
- * the boundaries between them, blocking sight inside a single darkness. Only the union's outline is
- * a real boundary; holes in the union are real too, and are emitted.
- *
- * And ordering forbids doing this during source initialisation: cells need the whole scene
- * resolved, which needs every source built. So this is a post-field pass that syncs edges and asks
- * for vision only — never lighting, which would close the `initializeLighting` → hook → rebuild
- * loop §8.3 warns about. Light sweeps ignore these edges entirely (`light: NONE`), so lighting has
- * no reason to re-run.
+ * A post-field pass that requests vision only: requesting lighting would close the loop §8.3 warns
+ * about, and light sweeps ignore these edges.
  */
 
 import { MODULE_ID, umbraRank } from "../constants.mjs";
@@ -47,14 +31,7 @@ let lastField = null;
 let scheduled = false;
 let lastStats = null;
 
-/**
- * Cell kinds that lie inside a suppressor's effective region.
- *
- * `clip` is the unsuppressed part of an emitter and explicitly not darkness. `dark` tiles what the
- * suppressor governs, and since §4.1.1a tiles all of it — `reduced` was the other half of this set
- * and is retired, a light a suppressor cannot block no longer being dimmed by it: it stands on the
- * ground the suppressor produced, which is the `dark` cell itself.
- */
+/** Cell kinds inside a suppressor's effective region: `dark` covers all of it since §4.1.1a. */
 const SUPPRESSED_KINDS = new Set(["dark"]);
 
 function unionPaths(paths) {
@@ -83,9 +60,7 @@ function ringsByRank(cells) {
     if (!SUPPRESSED_KINDS.has(cell.kind)) continue;
     if (!cell.suppressor || !castsUmbra(cell.suppressor)) continue;
 
-    // The tier this part of the darkness resolves to — the amended §4.3 rule, applied per region
-    // rather than per source. A lit patch inside a darkness is a window, casting a correspondingly
-    // weaker umbra.
+    // Rank from this region's resolved tier (§4.3), so a lit patch casts a weaker umbra.
     const rank = umbraRank(cell.tier);
     if (rank <= 0) continue;
 
@@ -154,18 +129,15 @@ export function sync({ force = false } = {}) {
             { x: bx, y: by },
             {
               id,
-              // Core's type for edges a source makes: sight, light and darkness sweeps include it at
-              // their priority, and drop any type they do not know (`clockwise-sweep.mjs:162-174`).
+              // Core's type for source-made edges; sweeps drop unknown types (`clockwise-sweep.mjs:162-174`).
               type: "source",
-              // Light must pass straight through, or the model loses the unsuppressed baseline the
-              // contest is computed from — §4.1.1 path 1, the original reason darkness edges were
-              // disabled at all. Darkness too: a darkness sweep must not stop at another's umbra.
+              // Light passes through, keeping the contest's unsuppressed baseline (§4.1.1 path 1);
+              // darkness too, so one darkness does not stop at another's umbra.
               light: CONST.EDGE_SENSE_TYPES.NONE,
               darkness: CONST.EDGE_SENSE_TYPES.NONE,
               sight: CONST.EDGE_SENSE_TYPES.NORMAL,
-              // Bidirectional. One-directional edges are ignored facing away from the origin
-              // (`clockwise-sweep.mjs:250-253`), silently deleting the 360° umbra an observer
-              // standing inside a darkness must have (§4.3).
+              // Bidirectional: one-way edges facing away are ignored (`clockwise-sweep.mjs:250-253`),
+              // which would delete the 360° umbra from inside a darkness (§4.3).
               direction: CONST.EDGE_DIRECTIONS.BOTH,
               priority: rank,
             }
@@ -175,8 +147,7 @@ export function sync({ force = false } = {}) {
     }
   }
 
-  // Reconcile rather than clear-and-rebuild: surviving ids keep their identity, and an unchanged
-  // scene does no deletion work at all.
+  // Reconcile, not rebuild: an unchanged scene does no deletion work.
   for (const id of owned) {
     if (next.has(id)) continue;
     canvas.edges.delete(id);
@@ -187,17 +158,13 @@ export function sync({ force = false } = {}) {
   lastStats = {
     ranks: [...byRank.keys()].sort(),
     rings: [...byRank.values()].reduce((n, rings) => n + rings.length, 0),
-    // Sweeps cost time per edge and every sight sweep on the scene pays it — the number to watch
-    // if vision starts feeling slow.
+    // Every sight sweep pays per edge; watch this if vision slows.
     edges: count,
     ms: Math.round((performance.now() - t0) * 100) / 100,
     changed,
   };
 
-  // Vision only. Requesting lighting here would close the loop §8.3 warns about, for no gain:
-  // these edges are invisible to light sweeps. Only on a change: every light that moves changes the
-  // field, and `initializeVision` re-sweeps every observer and switches off vision masking until
-  // the next refresh (§9.14).
+  // Vision only (§8.3), and only on a change: `initializeVision` re-sweeps every observer (§9.14).
   if (changed) canvas.perception.update({ initializeVision: true, refreshVision: true });
 
   return lastStats;
@@ -220,10 +187,8 @@ export function stats() {
 }
 
 export function registerHooks() {
-  // The same set the renderer and overlay use, for the same reason: `initializeLightSources` is
-  // the broad signal but deliberately does not fire for a light-bearing token moving
-  // (`placeables/token.mjs:792-798`). Each is cheap — `field.get()` returns the same object when
-  // nothing changed, and `sync` early-outs on that.
+  // Same hooks as the renderer: `initializeLightSources` misses a moving light-bearing token
+  // (`placeables/token.mjs:792-798`). `sync` early-outs on an unchanged field.
   for (const hook of [
     "initializeLightSources",
     "canvasReady",

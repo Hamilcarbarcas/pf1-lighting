@@ -1,28 +1,10 @@
 /**
  * Where the brightness field's blur must stop. DESIGN.md §6.4.7, §6.4.7b.
  *
- * The bleed is the blur doing its job in the wrong place. A light's mesh already stops exactly at
- * the wall — `source.shape` is a wall-clipped sweep — but §6.4.4 blurs the composited field, and a
- * convolution does not know what a wall is: it mixes the lit fragment inside the room with the
- * unlit one outside, both directions, across roughly one `transitionWidth`. So a room glows through
- * its own walls and a dark room picks up the corridor outside.
- *
- * Every other boundary in the field wants that treatment. A wall is the one case where the hard
- * edge is also physically right: a wall casts a sharp shadow at its own surface.
- *
- * A mask of segments rather than per-mesh metadata. Having each producer record which boundary
- * vertices came from a wall is cheap for `light-ramps` — a sweep vertex closer to the origin than
- * `source.radius` is wall-derived by construction — but it is per-mesh work on every repaint, for
- * every light, and still misses every boundary produced by something other than a light.
- * `canvas.edges` already holds the answer for the whole scene: `Edge` objects with `a`, `b` and a
- * per-sense restriction (`edge.light`). Drawing those into one screen-sized texture is a single
- * `Graphics` pass, independent of mesh count, rebuilt only when the edges change. Walls are scene
- * data, not mesh data.
- *
- * Since §6.4.7b (2026-10-06) the texture is a **barrier**, not a band: each wall is a thin line,
- * and `render/texture-blur.mjs` runs a blur whose taps stop at the first barrier they reach. The
- * band chose between a blurred and a sharp field, which seamed every boundary crossing a wall; a
- * blur that cannot see past a wall has no second field to seam against.
+ * A convolution does not know what a wall is, so §6.4.4's blur makes a room glow through its own
+ * walls. `canvas.edges` already holds every light-blocking segment, drawn into one screen-sized
+ * texture in a single `Graphics` pass, rebuilt only when the edges change. The texture is a
+ * barrier: `render/texture-blur.mjs`'s taps stop at the first line they reach (§6.4.7b).
  *
  * A wall-height wall is drawn only while some light's own sweep keeps it (§6.4.7a).
  */
@@ -31,13 +13,8 @@ import { MODULE_ID, isSynthetic, passesLight } from "../constants.mjs";
 import { edgeBounds, sceneHeightsOn } from "../heights.mjs";
 
 /**
- * Line width the barrier is redrawn at, as a multiple of what the blur asked for.
- *
- * @remarks
- * The blur's taps step `spacing` screen pixels at a time, so a line thinner than that can be stepped
- * over. The width is world units on a screen-scaled requirement, so zoom changes it; a redraw is
- * needed only once the drawn line falls under the requirement or grows past {@link SLACK_MAX} times
- * it. Thicker than needed costs only a few unblurred pixels along the wall itself.
+ * Line width the barrier is redrawn at, as a multiple of what the blur asked for (a tap must not step
+ * over it). Redrawn when zoom takes it under the requirement or past {@link SLACK_MAX}.
  */
 const SLACK_DRAW = 1.5;
 const SLACK_MAX = 3;
@@ -61,15 +38,9 @@ let keptSignature = "";
 let kept = new Set();
 
 /**
- * The mask container, built on first use.
- *
- * @remarks
- * A `CachedContainer` in `canvas.masks`, for the reason `DarknessLevelContainer` is one: it
- * inherits the stage transform, so a `Graphics` holding world coordinates rasterises into a
- * screen-sized texture the filter samples at screen UVs. Core's trick, not this module's.
- *
- * `RED` because one channel is all a mask needs. `LINEAR`, read against a 0.5 threshold, so a tap
- * landing between texels still finds a line it is inside.
+ * The mask container, built on first use: a `CachedContainer` in `canvas.masks`, like
+ * `DarknessLevelContainer`, so world coordinates rasterize at screen UVs. `RED`, `LINEAR` against
+ * a 0.5 threshold.
  */
 function ensure() {
   if (container && !container.destroyed) return container;
@@ -96,18 +67,9 @@ function ensure() {
 }
 
 /**
- * Which edges block light, and therefore must not be blurred across.
- *
- * @remarks
- * {@link passesLight}, the module's one answer. This protects a brightness field, so the question is
- * whether light crosses the edge — a window that blocks sight but passes light should blur normally,
- * which is what §3.4's spill feature exists for. Sharing the predicate with `spill.isAperture` is
- * what stops a band being masked away at the very window it came through.
- *
- * No filter on `edge.type`, unlike `spill.isAperture` — anything that restricts light restricts it
- * the same way here. That admits nothing extra in practice: `#defineBoundaries` builds the scene
- * rect's edges with no restrictions at all (`geometry/edges/edges.mjs:148`), so the bounds fall out
- * as light-passing and the blur runs to the edge of the canvas as it always has.
+ * Which edges block light, and therefore must not be blurred across: {@link passesLight}, shared
+ * with `spill.isAperture` so a band is not masked at its own window. Scene-bound edges pass light
+ * (`geometry/edges/edges.mjs:148`).
  */
 function* blocking() {
   const edges = canvas?.edges;
@@ -138,16 +100,8 @@ export function wallsNear(rect) {
 }
 
 /**
- * Does this edge have a finite height range, so some sources pass over or under it?
- *
- * @remarks
- * Such a wall blocks one light and not another, and the mask is scene-wide, so it cannot be judged
- * by itself. Unbounded walls block every light and stay masked unconditionally, which also keeps
- * global illumination from bleeding into a walled interior, where no light source's sweep would
- * ever report the wall.
- *
- * No height provider (pf1-cover-and-sight), or heights off for the scene, means
- * nothing filters sweeps by height, so nothing is bounded.
+ * Does this edge have a finite height range, so some sources pass over or under it? Unbounded walls
+ * are always masked. Nothing is bounded without a height provider (pf1-cover-and-sight).
  */
 function heightBounded(edge) {
   if (!sceneHeightsOn(canvas.scene)) return false;
@@ -157,13 +111,8 @@ function heightBounded(edge) {
 }
 
 /**
- * The bounded edges at least one light or darkness actually stops at.
- *
- * @remarks
- * Read from each sweep's own `edges` set (`clockwise-sweep.mjs:213`), which holds what survived
- * `_testEdgeInclusion` — the height filter's verdict included. Asking the result rather than re-deriving
- * the height provider's elevation rule means a torch below the wall and a lantern above it each answer
- * for themselves. Synthetic clones are skipped: they stand in for a real source already counted.
+ * The bounded edges at least one light or darkness actually stops at, from each sweep's own `edges`
+ * set (`clockwise-sweep.mjs:213`). Synthetic clones are skipped.
  */
 function keptBounded() {
   const ids = new Set();
@@ -213,11 +162,7 @@ function widthHolds() {
 
 /**
  * Tell the mask how thick, in screen pixels, a barrier must be for the blur not to step over it.
- *
- * @remarks
- * Called by the blur on every application, so a zoom is caught on the next repaint. Redraws only
- * when the drawn width has stopped holding, which during a zoom is a handful of times rather than
- * every frame.
+ * Called by the blur on every application.
  *
  * @param {number} pixels
  */
@@ -275,8 +220,7 @@ export function invalidate() {
 }
 
 export function registerHooks() {
-  // The wall hooks cover a wall added, moved, deleted, or a door opened; `initializeEdges` covers the
-  // whole collection being rebuilt (`documents/scene.mjs:960-966`), which no wall hook reports.
+  // `initializeEdges`: a whole-collection rebuild no wall hook reports (`documents/scene.mjs:960-966`).
   Hooks.on("canvasReady", () => {
     container = null;
     graphics = null;
@@ -289,8 +233,7 @@ export function registerHooks() {
       sync();
     });
   }
-  // Which bounded walls are kept depends on the lights, which move without the edges moving. A
-  // refresh with no bounded walls on the scene costs one empty-set check.
+  // Kept bounded walls depend on the lights, which move without the edges.
   Hooks.on("lightingRefresh", () => {
     if (!container || container.destroyed || !bounded.size) return;
     if (refreshKept()) sync();
@@ -310,16 +253,8 @@ export function dispose() {
 }
 
 /**
- * Debug readout.
- *
- * @remarks
- * `segments: 0` on a scene with walls is the interesting failure: every edge reported
- * `light === NONE`, meaning walls all set to pass light, or a Foundry that renamed the property.
- * Compare against `canvas.edges.size`.
- *
- * `heightBounded` counts wall-height walls with a finite range; `heightKept` is how many of them
- * some light currently stops at, and only those are drawn. A low wall every light passes over
- * should be in the first and not the second.
+ * Debug readout. `segments: 0` with walls means every edge passes light. Only `heightKept` of the
+ * `heightBounded` walls are drawn.
  */
 export function status() {
   const report = {
@@ -327,8 +262,7 @@ export function status() {
     edges: canvas?.edges?.size ?? null,
     heightBounded: bounded.size,
     heightKept: kept.size,
-    // Barrier line width on screen, and what the blur's tap spacing requires. `drawn` below
-    // `required` means taps can step over a wall.
+    // On-screen line width; below `required`, taps can step over a wall.
     drawn: lineWidth == null ? null : +(lineWidth / worldPerPixel()).toFixed(2),
     required: +required.toFixed(2),
     attached: !!container && !container.destroyed,

@@ -1,51 +1,26 @@
 /**
- * Light effects — the companion source. DESIGN.md §12.2 D, §12.3, §12.4.
+ * Light effects: the companion source. DESIGN.md §12.2 D, §12.3, §12.4.
  *
  * A *light* or *darkness* that follows what it was cast on, and a lantern that follows its bearer.
- * The durable state is a record on the **anchor's** flags; every client reads those records and
- * builds a real `PointLightSource` or `PointDarknessSource` from each one, positioned at the
- * anchor. Nothing on the anchor's own `light` is ever written.
+ * The durable state is a record on the anchor's flags; every client builds a real
+ * `PointLightSource` or `PointDarknessSource` from each record, positioned at the anchor. The
+ * anchor's own `light` is never written.
  *
- * ## Why the source has a document
+ * Each effect gets an unsaved `AmbientLightDocument` and an unattached placeable, so the model's
+ * document seams (`registry.configOf`, `ramp.emissionOf`, `ramp.baseRadiusOf`) and PF1's
+ * low-light mixin work untouched. `{parent: scene}` satisfies `document.isEmbedded`
+ * (`common/abstract/document.mjs:279-283`). Outside `layer.objects`, it is not in the layer or the
+ * quadtree (`placeable-object.mjs:488-492`).
  *
- * Three places in the model reach a source through its document — `registry.configOf`,
- * `ramp.emissionOf` and `ramp.baseRadiusOf` — and PF1's low-light multiplier lives on the
- * *placeable* (`vision/llv.mjs`), not on the source. A bare synthetic source of the kind
- * `render/pool.mjs` makes would need a parallel path through all four, and `baseRadiusOf`
- * returning `null` would degenerate `cancelRadius` to `Infinity`, reintroducing §4.4a's bug by a
- * different route.
+ * Two traps:
  *
- * So each effect gets an **unsaved `AmbientLightDocument` and an unattached placeable**: never
- * `create()`d in the database, never parented to `canvas.lighting.objects`. Every seam above then
- * works untouched. `PlaceableObject`'s constructor demands `document.isEmbedded`, which
- * `_getParentCollection` answers from the parent's class alone with no membership test
- * (`common/abstract/document.mjs:279-283`), so `{parent: scene}` is enough.
+ * 1. Every document gets an `_id`: an id-less placeable is a preview (`placeable-object.mjs:209`)
+ *    and `registry.usable()` drops it. The id is stored on the record, so every client builds the
+ *    same `sourceId`.
+ * 2. `hidden` is off, not invisible (`placeables/light.mjs:149-152`); it stays false.
  *
- * It is invisible to the front end because `layer.placeables` is `this.objects.children`
- * (`layers/base/placeables-layer.mjs:151-154`) and `_updateQuadtree` bails when
- * `this.parent !== layer.objects` (`placeables/placeable-object.mjs:488-492`). Not in the layer,
- * not in the quadtree, not selectable, absent from the lighting layer.
- *
- * ## Two traps, both load-bearing
- *
- * 1. **Every document gets an `_id`.** `isPreview` is `!!this._original || !this.document.id`
- *    (`placeable-object.mjs:209`) and `registry.usable()` excludes previews, so an id-less document
- *    would render perfectly while being invisible to the model — the right picture over the wrong
- *    light levels. The id is generated once, stored on the record, and replicated, so every client
- *    builds the same `sourceId`.
- * 2. **`hidden` is not invisibility.** `_isLightSourceDisabled()` returns true for a hidden light
- *    (`placeables/light.mjs:149-152`), which means it emits nothing. Invisibility comes from not
- *    being in the layer; `hidden` stays false.
- *
- * ## Why `_getLightSourceData` rather than `initializeLightSource`
- *
- * Core's `AmbientLight#initializeLightSource` does everything needed and then some: it ends with
- * `this.layer.active` and a `renderFlags.set`, both meaningless for a placeable that is not in a
- * layer, and it issues a full `canvas.perception.update` on every call — including the
- * `initializeLighting` a darkness demands, which is the expensive path and must not run per
- * animation frame. So the data assembly is borrowed and the lifecycle is not: `_getLightSourceData`
- * carries PF1's low-light multiplier and every field core would have set, and this module decides
- * when to disturb perception.
+ * `_getLightSourceData` is borrowed, not `initializeLightSource`, which assumes a layer and requests
+ * a full perception update every call. This module decides when to disturb perception.
  */
 
 import { EFFECT_MARK, MODULE_ID } from "../constants.mjs";
@@ -60,7 +35,7 @@ import { groundElevation } from "../render/darkness-shaders.mjs";
 /** Flag key on the anchor. An array; order is stable and readable. */
 export const EFFECTS_FLAG = "effects";
 
-/** Anchors this module will attach an effect to. Bare points are refused — DESIGN.md §12.11. */
+/** Anchors this module will attach an effect to. Bare points are refused (DESIGN.md §12.11). */
 const ANCHOR_TYPES = new Set(["Token", "Tile", "Region"]);
 
 /** Does this anchor's companion emit from its bearer's eye height? §12.4.1. */
@@ -71,11 +46,8 @@ const liftsToEyes = (doc) => doc?.documentName === "Token" && heightsOn();
 /* -------------------------------------------- */
 
 /**
- * The document whose flags hold the records, from whatever a caller had to hand.
- *
- * @remarks
- * An `Actor` expands to every one of its tokens on the canvas, which is what a buff driver has —
- * see {@link anchorsOf}. This resolves one thing to one document.
+ * The document whose flags hold the records, from whatever a caller had to hand. One thing to one
+ * document; {@link anchorsOf} expands an `Actor`.
  *
  * @param {object|string} subject
  * @returns {foundry.abstract.Document|null}
@@ -91,12 +63,7 @@ export function anchorOf(subject) {
 }
 
 /**
- * Every anchor a subject stands for.
- *
- * @remarks
- * The `Actor` case is the reason this exists separately: `apply` on an actor attaches to each of
- * its tokens on the canvas. Several tokens of one linked actor is rare to the point of never
- * (§12.14) — the requirement is only that it neither throws nor half-applies.
+ * Every anchor a subject stands for: an `Actor` is each of its tokens on the canvas (§12.14).
  *
  * @param {object|string|Array} subject
  * @returns {foundry.abstract.Document[]}
@@ -117,17 +84,9 @@ export function anchorsOf(subject) {
 }
 
 /**
- * Where an anchor's light sits, in scene pixels, and which way it faces.
- *
- * @remarks
- * A token reads from its **placeable's** centre rather than the document's `x`/`y`, and that is
- * what makes an effect follow a walking creature rather than jump to its destination: v13 puts the
- * document at the target the moment `updateToken` fires and animates the placeable there afterwards
- * (`placeables/token.mjs:3774-3847`). The placeable's centre is the animated position.
- *
- * A region is anchored at its first shape's origin and facing, which for a region migrated from a
- * template is the template's origin and direction. A region drawn only from polygons has no origin,
- * so it uses the centre of its bounds.
+ * Where an anchor's light sits, in scene pixels, and which way it faces. A token reads its
+ * placeable's center, the animated position (`placeables/token.mjs:3774-3847`). A region uses its
+ * first shape's origin, else the center of its bounds.
  */
 function anchorPoint(doc) {
   const object = doc.object;
@@ -138,15 +97,13 @@ function anchorPoint(doc) {
   const centre = object?.center;
   if (centre) return { x: centre.x, y: centre.y, elevation, rotation: doc.rotation ?? 0 };
 
-  // No placeable — the anchor is on a scene that is not drawn. Fall back to the document, which is
-  // correct for everything except a token mid-animation, and a token mid-animation on an undrawn
-  // scene is not a case.
+  // No placeable: the scene is not drawn, so the document position is right.
   const w = (doc.width ?? 0) * (canvas?.grid?.size ?? 0);
   const h = (doc.height ?? 0) * (canvas?.grid?.size ?? 0);
   return { x: (doc.x ?? 0) + w / 2, y: (doc.y ?? 0) + h / 2, elevation, rotation: doc.rotation ?? 0 };
 }
 
-/** A region's anchor: its first shape with an origin, else the centre of its bounds. */
+/** A region's anchor: its first shape with an origin, else the center of its bounds. */
 function regionPoint(doc, elevation) {
   const shape = doc.shapes?.find((s) => Number.isFinite(s.x) && Number.isFinite(s.y));
   if (shape) return { x: shape.x, y: shape.y, elevation, rotation: shape.rotation ?? 0 };
@@ -154,13 +111,7 @@ function regionPoint(doc, elevation) {
   return { x: b ? b.x + b.width / 2 : 0, y: b ? b.y + b.height / 2 : 0, elevation, rotation: 0 };
 }
 
-/**
- * An anchor's own elevation.
- *
- * @remarks
- * A region's elevation is a range, not a number. Its light sits on the range's bottom, or on the
- * viewed level's floor when the region reaches down without limit.
- */
+/** An anchor's own elevation. A region uses its range's bottom, or the viewed level's floor. */
 function baseElevation(doc) {
   if (doc.documentName !== "Region") return doc.elevation ?? 0;
   const bottom = doc.elevation?.bottom;
@@ -168,13 +119,8 @@ function baseElevation(doc) {
 }
 
 /**
- * The elevation an anchor's companion emits from.
- *
- * @remarks
- * DESIGN.md §12.4.1. A token's companion sits at the bearer's eye height, the same height the height
- * provider (pf1-cover-and-sight) already gives a token's own light. Tiles, regions, and any token
- * without heights stay at the anchor's elevation, which is where core puts a token's own light too
- * (`TokenDocument#getLightOrigin` is the movement origin).
+ * The elevation an anchor's companion emits from (§12.4.1): a token's eye height when heights are on,
+ * else the anchor's elevation, as core does (`TokenDocument#getLightOrigin`).
  */
 function emitElevation(doc) {
   const base = baseElevation(doc);
@@ -195,15 +141,8 @@ export function list(anchor) {
 }
 
 /**
- * Expand a caller's descriptor into a stored record.
- *
- * @remarks
- * The preset is resolved **once, here** and the values are stored — §10.2's provenance rule seen
- * from a third side. Editing the preset table afterwards does not reach back into an effect already
- * running, exactly as it does not reach back into a light already placed.
- *
- * `negative` comes from the preset rather than from `light`, because it decides which source class
- * the effect becomes; an explicit `light.negative` still wins, for a caller who means it.
+ * Expand a caller's descriptor into a stored record. The preset is resolved once, here (§10.2).
+ * `negative` comes from the preset; an explicit `light.negative` wins.
  */
 function toRecord(effect = {}) {
   const preset = effect.preset ? presetTable()[effect.preset] : null;
@@ -240,13 +179,7 @@ function toRecord(effect = {}) {
   return record;
 }
 
-/**
- * Write the record list back to an anchor. **Runs on the active GM only.**
- *
- * @remarks
- * The key is deleted on an empty list, so an anchor that has never carried an effect and one whose
- * last effect ended look the same to everything downstream, including the reaper.
- */
+/** Write the record list back to an anchor, deleting the key when empty. Active GM only. */
 async function write(doc, records) {
   if (records.length) {
     await doc.update({ [`flags.${MODULE_ID}.${EFFECTS_FLAG}`]: records });
@@ -261,15 +194,9 @@ async function write(doc, records) {
 /* -------------------------------------------- */
 
 /**
- * May this user attach or remove a light effect here?
- *
- * @remarks
- * The anchor's own ownership, which for a `TokenDocument` is its actor's
- * (`common/documents/token.mjs:977-979`) — so "a token the player owns" is exactly what this
- * answers, and a GM always passes.
- *
- * Run on the GM's side against the sender, where it is authoritative, and again on the requester's
- * side beforehand, where it is only there to give an immediate answer instead of a round trip.
+ * May this user attach or remove a light effect here? The anchor's ownership (a token's is its
+ * actor's, `common/documents/token.mjs:977-979`). Authoritative on the GM's side; the requester's
+ * check only answers early.
  *
  * @param {foundry.abstract.Document} doc
  * @param {User} user
@@ -289,25 +216,15 @@ function refuse(doc) {
 }
 
 /**
- * Add or replace one record. Registered as the relay's `apply` operation.
- *
- * @remarks
- * Takes a **uuid rather than a document**, because it runs on whichever client is the active GM and
- * that client has to resolve the anchor for itself. The record was built by the requester so its id
- * is decided once and can be returned without waiting for an answer.
- *
- * The current list is read here, not sent: two clients acting in the same moment would otherwise
- * each write a list that never contained the other's addition.
- *
- * `senderId` comes from Foundry rather than from the message, so the ownership test cannot be
- * talked out of by a crafted payload.
+ * Add or replace one record: the relay's `apply` operation, on the active GM. The list is read here,
+ * not sent, so concurrent requests cannot overwrite each other. `senderId` comes from Foundry, not
+ * the payload.
  */
 async function applyOnAnchor({ anchorUuid, record }, senderId) {
   const doc = await fromUuid(anchorUuid);
   if (!doc) throw new Error(`no anchor at ${anchorUuid}`);
   if (!mayModify(doc, game.users.get(senderId))) throw refuse(doc);
-  // Same id replaces rather than stacks, so re-applying a buff that was never cleared cannot leave
-  // two sources burning at one point.
+  // Same id replaces rather than stacks.
   const next = list(doc).filter((r) => r.id !== record.id);
   next.push(record);
   await write(doc, next);
@@ -325,10 +242,7 @@ async function clearOnAnchor(
   const current = list(doc);
   if (!current.length) return 0;
 
-  // `ids` is the upkeep passes' form (§12.5.2): they have already decided which records are dead and
-  // need to say so precisely. A finished *list* is still never accepted — only which ids to drop —
-  // so the read-modify-write stays here and a concurrent request cannot be overwritten by a stale
-  // snapshot.
+  // `ids` is the upkeep passes' form (§12.5.2). Ids to drop, never a finished list.
   const doomed = ids ? new Set(ids) : null;
 
   const next = all
@@ -351,15 +265,8 @@ export function registerOperations() {
 /* -------------------------------------------- */
 
 /**
- * Attach an effect to one or more anchors.
- *
- * @remarks
- * The record is built **here**, on the requesting client, so `id` and `docId` are decided once and
- * every client ends up building the same `sourceId` from them. Only the write is relayed.
- *
- * No `sync()` afterwards: the GM's write fires `updateToken` on every client, which is what rebuilds
- * the sources. Calling it here would race the update it is trying to reflect and, on a player's
- * client, run before the write had even happened.
+ * Attach an effect to one or more anchors. The record is built here, so `id` and `docId` are decided
+ * once; only the write is relayed. No `sync()`: the write's `updateToken` rebuilds the sources.
  *
  * @param {object|string|Array} subject - Token, TokenDocument, id, Actor, Tile, Region
  * @param {object} effect - See {@link toRecord}
@@ -375,8 +282,7 @@ export async function apply(subject, effect = {}) {
   const record = toRecord(effect);
   let applied = 0;
   for (const doc of anchors) {
-    // Advisory — the GM checks again, and that check is the one that decides. This one exists so a
-    // player is told immediately rather than after a round trip.
+    // Advisory; the GM's check decides.
     if (!mayModify(doc)) {
       ui.notifications?.warn(refuse(doc).message);
       continue;
@@ -396,8 +302,7 @@ export async function apply(subject, effect = {}) {
  * Remove an effect.
  *
  * @param {object|string|Array} subject
- * @param {string|{id?: string, source?: string}} ref - An id, or the uuid that owns it. The second
- *   form is what makes a buff toggle script two lines — it never has to remember what it created.
+ * @param {string|{id?: string, source?: string}} ref - An id, or the uuid that owns it
  * @returns {Promise<number>} How many records were removed
  */
 export async function clear(subject, ref) {
@@ -434,14 +339,7 @@ async function removeWhere(subject, criteria) {
 /*  Live sources                                */
 /* -------------------------------------------- */
 
-/**
- * One built effect: an unsaved document, an unattached placeable, and a live source.
- *
- * @remarks
- * The three are created together and destroyed together. The document exists so the model can read
- * the effect's config through the same path it reads every other light's; the placeable exists so
- * PF1's low-light mixin and `_getLightSourceData` apply; the source is the thing Foundry renders.
- */
+/** One built effect: an unsaved document, an unattached placeable, and a live source, as a unit. */
 class Companion {
   constructor(anchorDoc, record) {
     this.anchorUuid = anchorDoc.uuid;
@@ -457,12 +355,10 @@ class Companion {
         y: Math.round(point.y),
         elevation: point.elevation,
         rotation: point.rotation,
-        // The anchor's level, so the light lands on it rather than on whichever visible level
-        // `inferLevelFromElevation` would otherwise pick for its elevation. Empty means every level.
+        // The anchor's level, not `inferLevelFromElevation`'s pick. Empty means every level.
         levels: anchorLevels(anchorDoc),
         walls: true,
-        // Never a vision source. A light that grants sight goes into `light.mask` whole and
-        // unclipped (`visibility.mjs:542-546`), which defeats the umbra for every observer.
+        // Never a vision source: it would go into `light.mask` unclipped (`visibility.mjs:542-546`).
         vision: false,
         // Trap 2. `hidden` means off, not invisible.
         hidden: false,
@@ -486,9 +382,7 @@ class Companion {
       : CONFIG.Canvas.lightSourceClass;
     this.source = new cls({ sourceId: this.object.sourceId, object: this.object });
     this.source[EFFECT_MARK] = true;
-    // §12.6.2. Any caller re-initialising lights through `source.object` (PF1's low-light refresh on
-    // every select/release) must reach this source, not have the placeable build a second one under
-    // the same id.
+    // §12.6.2: re-initializing through `source.object` (PF1's low-light refresh) reaches this source.
     this.object.lightSource = this.source;
     this.object.initializeLightSource = ({ deleted = false } = {}) => {
       if (deleted) return;
@@ -496,23 +390,14 @@ class Companion {
       this.source.add();
       perceptionUpdate(this.negative);
     };
-    // `force`: the constructor set the document's position, so the equality check would say nothing
-    // moved and skip the one initialisation that has to happen.
+    // `force`: the constructor already set the position.
     this.refresh(anchorDoc, { force: true });
   }
 
   /**
-   * Bring the source into line with its anchor.
-   *
-   * @remarks
-   * Returns false when nothing moved, and the caller must respect it. `refreshToken` fires for
-   * hovering, targeting, a hit-point change and half a dozen other things that are not movement, and
-   * `source.initialize()` is a full wall sweep — the expensive operation in this module (§9.6). Left
-   * ungated, the commonest events on the canvas each cost a sweep per effect.
-   *
-   * Every key is assigned on the way in, never conditionally: `initialize` writes only the keys the
-   * payload mentions and keeps the previous occupant's value for the rest
-   * (`reference_effect_source_initialize_merges`, and `render/pool.mjs`'s four bugs).
+   * Bring the source into line with its anchor. Returns false when nothing moved: `refreshToken`
+   * fires for many non-movement events, and `initialize()` is a full sweep (§9.6). Every key is
+   * assigned every time, since `initialize` merges into previous values.
    *
    * @param {foundry.abstract.Document} anchorDoc
    * @param {object} [options]
@@ -526,10 +411,7 @@ class Companion {
       x: Math.round(point.x),
       y: Math.round(point.y),
       elevation: point.elevation,
-      // Always the anchor's facing (2026-08-30). There is no case for a carried light pointing a
-      // fixed compass direction regardless of which way its bearer is turned, and it is harmless
-      // where the angle is 360°. Dropping the flag is what lets §12.8's item table carry nothing but
-      // a preset, a fuel item and a burn time.
+      // Always the anchor's facing.
       rotation: point.rotation,
     };
 
@@ -542,8 +424,7 @@ class Companion {
     this.doc.updateSource(next);
     this.source.initialize(this.object._getLightSourceData());
     this.source.add();
-    // A darkness's edges just moved: the regions on its level re-clip against them, as core does
-    // for its own darkness (`AmbientLight#initializeLightSource`).
+    // A darkness's edges moved: its level's regions re-clip, as core does.
     if (this.negative && this.source.level) dirtyLevels.add(this.source.level);
     return true;
   }
@@ -570,13 +451,7 @@ function anchorLevels(doc) {
   return [...(doc.levels ?? [])];
 }
 
-/**
- * Is the anchor on a level the canvas shows?
- *
- * @remarks
- * Core draws the placeables of every visible level, so an anchor on a level out of view emits
- * nothing, like the token's own light would not.
- */
+/** Is the anchor on a level the canvas shows? Otherwise it emits nothing, as core's lights. */
 function onVisibleLevel(doc) {
   const levels = doc.parent?.levels;
   if (!levels?.size) return true;
@@ -585,15 +460,7 @@ function onVisibleLevel(doc) {
   return ids.some((id) => levels.get(id)?.isVisible);
 }
 
-/**
- * The anchor uuids that have at least one companion.
- *
- * @remarks
- * Derived from {@link live} and kept alongside it purely so the movement path can reject in one
- * lookup. `refreshToken` fires for every token on the scene on every refresh, and without this the
- * per-frame cost would be a `startsWith` over every live companion for every token that moved,
- * whether or not it carries anything.
- */
+/** The anchor uuids with at least one companion, so the movement path rejects in one lookup. */
 const liveAnchors = new Set();
 
 function reindex() {
@@ -604,12 +471,7 @@ function reindex() {
 const keyOf = (anchorDoc, record) => `${anchorDoc.uuid}::${record.id}`;
 
 /**
- * Every anchor on a scene that carries at least one record.
- *
- * @remarks
- * Defaults to the drawn scene, which is what `sync` wants. Takes one explicitly for
- * {@link anchorsInWorld}, and is exported for the management window (§12.10) — scene-scoped
- * deliberately, since only the drawn scene has live sources.
+ * Every anchor on a scene that carries at least one record. Defaults to the drawn scene.
  *
  * @param {Scene} [scene=canvas.scene]
  * @returns {foundry.abstract.Document[]}
@@ -633,13 +495,8 @@ const dormant = (doc) =>
   (doc.documentName !== "Region" && doc.hidden === true) || !onVisibleLevel(doc);
 
 /**
- * Reconcile the live sources against the records on the current scene.
- *
- * @remarks
- * Wholesale, and cheap enough to be: the outer loop is a flag read per placeable and the inner work
- * is skipped for every effect already built. Per-anchor invalidation is available later by calling
- * this with a filter, and choosing a granularity before anything has been measured is the mistake
- * `registry` deliberately did not make.
+ * Reconcile the live sources against the records on the current scene. Wholesale: a flag read per
+ * placeable, built effects skipped.
  *
  * @returns {{built: number, refreshed: number, removed: number}}
  */
@@ -659,12 +516,10 @@ export function sync() {
       seen.add(key);
       const existing = live.get(key);
 
-      // A record whose light changed is rebuilt rather than re-initialised: `negative` decides the
-      // source class, and a light that became a darkness cannot be the same object.
+      // A change of `negative` changes the source class, so it rebuilds.
       if (existing && existing.record.docId === record.docId &&
           existing.negative === (record.light?.negative === true)) {
-        // `force`: the record's own values may have changed — a preset re-applied, a radius edited —
-        // even though the anchor has not moved an inch.
+        // `force`: the record's values may have changed.
         existing.record = record;
         existing.refresh(doc, { force: true });
         report.refreshed++;
@@ -708,27 +563,17 @@ export function sync() {
 }
 
 /**
- * Ask the canvas to catch up.
- *
- * @remarks
- * **`initializeLighting` is requested only when a darkness takes part, and that is the whole
- * performance story of this file.** It propagates to `initializeLightSources`, a wall sweep for
- * *every light on the scene*. A plain light initialises its own source directly, so asking for the
- * collection pass as well would re-sweep every other light on the map to achieve nothing; requested
- * per animation frame on v13 it dropped the frame rate through the floor (reported 2026-08-30).
- *
- * A darkness is different. On v14 its source writes its edges into `canvas.edges` as it initialises
- * (`PointEffectSource#_createEdges`), and v13's cheap `refreshEdges` flag is obsolete. Every other
- * light then has to be swept against the moved edges, which is exactly what core asks for when its
- * own darkness moves (`AmbientLight#initializeLightSource`). The movement path is still throttled
- * to the token's own step interval (§9.14).
+ * Ask the canvas to catch up. `initializeLighting` only when a darkness takes part: it re-sweeps
+ * every light on the scene. A darkness writes edges as it initializes
+ * (`PointEffectSource#_createEdges`), so the other lights must re-sweep, as core does. Movement is
+ * throttled to the token's step interval (§9.14).
  *
  * @param {boolean} edges - Does a darkness source take part? Only darkness creates edges.
  */
 function perceptionUpdate(edges) {
   canvas?.perception?.update({
     initializeLighting: edges,
-    // The umbra is swept per observer against the edges above, so it has to follow them.
+    // The umbra is swept against those edges.
     initializeVision: edges,
     refreshLighting: true,
     refreshVision: true,
@@ -740,18 +585,9 @@ function perceptionUpdate(edges) {
 /* -------------------------------------------- */
 
 /**
- * Does core re-initialise sources during a token's movement animation?
- *
- * @remarks
- * `core.visionAnimation` gates exactly that in `Token#_onAnimationUpdate`
- * (`placeables/token.mjs:2236`): with it off, core stops updating light and vision mid-animation and
- * everything settles on arrival. An effect that kept following per frame would be both inconsistent
- * with every other light in the world and the expensive half of a trade the user has already
- * declined. §9.8 named this setting the single largest performance lever available.
- *
- * Cached locally rather than through `settings-cache.mjs`, which is namespaced to this module.
- * `game.settings.get` is O(n) over every Setting document in the world (§9.8.1, 14.7 µs) and this
- * would otherwise be read once per token per frame.
+ * Does core re-initialize sources during a token's movement animation? `core.visionAnimation`
+ * (`placeables/token.mjs:2236`); with it off, effects settle on arrival like every other light
+ * (§9.8). Cached locally: `game.settings.get` is O(n) (§9.8.1).
  */
 let visionAnimation = null;
 
@@ -767,13 +603,8 @@ function followsAnimation() {
 }
 
 /**
- * Move the companions belonging to one anchor, without touching membership.
- *
- * @remarks
- * The movement path, and it deliberately does none of {@link sync}'s reconciliation: a token
- * walking changes no record, so there is nothing to diff. `registry` is not invalidated either —
- * position is not cached there (`contributionAt` reads `source.x` live), so a light-bearing token
- * moving does not stale it.
+ * Move the companions belonging to one anchor, without touching membership. No reconciliation and no
+ * registry invalidation: position is read live.
  */
 export function moved(anchorDoc, { quiet = false } = {}) {
   if (!anchorDoc || !canvas?.ready) return 0;
@@ -782,18 +613,13 @@ export function moved(anchorDoc, { quiet = false } = {}) {
   let edges = false;
   for (const [key, companion] of live) {
     if (!key.startsWith(prefix)) continue;
-    // Skipped when the anchor has not actually moved, which is most `refreshToken` events.
+    // Most `refreshToken` events are not movement.
     if (!companion.refresh(anchorDoc)) continue;
-    // A darkness creates edges, so moving one leaves the umbra geometry stale unless they are
-    // rebuilt. §12.6's asymmetry at its sharpest: a *darkness* following a fleeing rogue pays an
-    // edge refresh and a vision re-initialise per frame where a torch pays neither.
+    // A moving darkness moves edges (§12.6): far costlier than a torch.
     edges ||= companion.negative;
     count++;
   }
-  // Only when something actually moved. Asking for a perception update per `refreshToken` would
-  // undo the guard above, the flags being the expensive half rather than the sweep.
-  // Quiet when a held step publishes it, in the refresh that runs the lighting. A darkness's edges
-  // still have to be asked for.
+  // Only when something moved. Quiet when a held step publishes it, except a darkness's edges.
   if (count && (!quiet || edges)) perceptionUpdate(edges);
   return count;
 }
@@ -806,18 +632,10 @@ export function teardown() {
 }
 
 /* -------------------------------------------- */
-/*  Upkeep — the reaper and the expiry sweep    */
+/*  Upkeep: the reaper and the expiry sweep     */
 /* -------------------------------------------- */
 
-/**
- * Every anchor in the **world** that carries a record.
- *
- * @remarks
- * All scenes, not just the drawn one, and that is the point of the reaper: an orphan sits on a token
- * nobody is looking at, and the management window is deliberately scene-scoped (§12.10). This costs
- * a flag read per placeable per scene and touches no canvas, which is what makes running it on
- * `ready` affordable. `ui/light-config.syncAllLights` walks the world the same way.
- */
+/** Every anchor in the world that carries a record: all scenes, flag reads only, no canvas. */
 function anchorsInWorld() {
   const out = [];
   for (const scene of game.scenes ?? []) out.push(...anchorsOnScene(scene));
@@ -825,20 +643,9 @@ function anchorsInWorld() {
 }
 
 /**
- * Is this record's owner gone, or no longer in force?
- *
- * @remarks
- * A record with **no `source` is never reaped** — that is what an API caller opts into by omitting
- * it, and the reaper must not quietly collect an effect nothing claims to own.
- *
- * A deactivated PF1 buff counts as gone. The ordinary route out is the toggle driver (§12.7), which
- * clears on `pf1.item.toggle`; this catches the crash between the buff switching off and the
- * clear landing, which is exactly the case the reaper exists for.
- *
- * Exported so the management window's *orphaned* column and its **Clear orphans** button use the
- * reaper's own predicate rather than a second one that looks the same. Two definitions of orphaned
- * would eventually disagree, and the window would then be reporting rows the reaper declines to
- * collect — or, worse, the other way round.
+ * Is this record's owner gone, or no longer in force? A record with no `source` is never reaped. A
+ * deactivated buff counts as gone (a crash between toggle and clear). Shared with the management
+ * window.
  */
 export async function orphaned(record) {
   if (!record?.source) return false;
@@ -856,13 +663,7 @@ export async function orphaned(record) {
 }
 
 /**
- * Drop records whose owner has gone. **Active GM only.**
- *
- * @remarks
- * `isWriter` rather than `isGM`: a world setting's `onChange` and a `ready` hook both fire on every
- * connected client, so without it every GM present would issue the same deletions and the players
- * would each attempt one they are refused. The same guard `ui/scene-config` and `ui/light-config`
- * already use.
+ * Drop records whose owner has gone. One writer (`isWriter`), since the hooks fire on every client.
  *
  * @returns {Promise<{checked: number, removed: number, anchors: number}>}
  */
@@ -886,17 +687,8 @@ export async function reap() {
 }
 
 /**
- * End effects whose time is up. **Active GM only.**
- *
- * @remarks
- * `worldTime` is taken from the hook argument rather than from `game.time.worldTime`, and that is
- * not fussiness: time updates are async and nothing awaits a hook, so at a turn boundary
- * `game.time.worldTime` can still hold the previous value while the hook is being told the new one
- * (`reference_pf1_expiration_timeoffset`). Reading the clock here would expire a round late, once,
- * intermittently — the worst shape of bug to be handed.
- *
- * Effects with no `expires` last until something removes them, which is every effect a buff or a
- * lantern owns; duration for those belongs to the thing that owns them, not to this.
+ * End effects whose time is up. Active GM only. `worldTime` from the hook: the global can still hold
+ * the previous value at a turn boundary. No `expires` means the owner decides.
  *
  * @param {number} [worldTime=game.time.worldTime]
  * @returns {Promise<{expired: number}>}
@@ -920,16 +712,8 @@ export async function sweep(worldTime = game.time?.worldTime ?? 0) {
 /* -------------------------------------------- */
 
 /**
- * Create an ordinary `AmbientLight` at a point, configured from a preset.
- *
- * @remarks
- * Not an effect, and deliberately a different verb. DESIGN.md §12.11 refuses a *bare point* as an
- * anchor because a light that stays at a spot is an `AmbientLight` — so this is the answer to the
- * question that asked for one: a permanent, GM-editable placeable, created and then owned by the
- * scene rather than by this module.
- *
- * `presets.applyPreset` already returns exactly the creation payload, in dotted paths, for the
- * `config` prefix an AmbientLight uses.
+ * Create an ordinary `AmbientLight` at a point, configured from a preset: owned by the scene, not
+ * an effect (§12.11).
  *
  * @param {{x: number, y: number}} point - Scene pixels
  * @param {object} [options]
@@ -940,9 +724,7 @@ export async function sweep(worldTime = game.time?.worldTime ?? 0) {
  */
 export async function place(point, { preset, config = {}, scene = canvas?.scene } = {}) {
   if (!scene) return null;
-  // GM only. Creating an `AmbientLight` is a scene-level document creation, and Hamilcarbarcas
-  // 2026-08-30: a player could reasonably be allowed this in niche cases, but does not need it. The
-  // relay would carry it the day one turns up; nothing here has to change but this test.
+  // GM only.
   if (!game.user.isGM) {
     ui.notifications?.warn(`${MODULE_ID}: only a GM can place a light`);
     return null;
@@ -952,8 +734,7 @@ export async function place(point, { preset, config = {}, scene = canvas?.scene 
     return null;
   }
 
-  // `config` is the AmbientLight's own prefix, and `applyPreset` already returns dotted paths for
-  // it — the native fields and the module's flags together.
+  // `applyPreset` returns the creation payload as dotted paths.
   const data = foundry.utils.expandObject({
     ...(preset ? applyPreset(preset, { prefix: "config" }) : {}),
     x: Math.round(point.x),
@@ -975,8 +756,7 @@ let frame = null;
 let lastFlush = -Infinity;
 
 function markMoved(doc) {
-  // The rejection that keeps this off the drag profile: `refreshToken` fires for every token on the
-  // scene, and almost none of them carry an effect.
+  // Almost no token carries an effect.
   if (!doc || !liveAnchors.has(doc.uuid)) return;
   // §9.14: while steps are held, a carried light goes out with them.
   if (owe(doc, () => moved(doc, { quiet: true }))) return;
@@ -1017,11 +797,8 @@ export function registerHooks() {
   for (const type of ["Token", "Tile", "Region"]) {
     Hooks.on(`update${type}`, (doc, changed) => {
       if (touchesEffects(changed) || touchesPresence(type, changed)) sync();
-      // Position, and only for anchors that carry something — `markMoved` returns immediately
-      // otherwise, which is every token on an ordinary scene.
-      // Size, texture scale and pf1-cover-and-sight's token height (still stored under the old
-      // wall-height flag scope) all feed a token's eye height (§12.4.1). A region moves through
-      // its shapes.
+      // Position, size, texture scale and token height (eye height, §12.4.1; still under the
+      // wall-height flag scope). A region moves through its shapes.
       else if ("x" in changed || "y" in changed || "rotation" in changed ||
                "shapes" in changed || "elevation" in changed ||
                "width" in changed || "height" in changed || "texture" in changed ||
@@ -1035,26 +812,16 @@ export function registerHooks() {
     });
   }
 
-  // The animated position. `updateToken` puts the document at its destination immediately and the
-  // placeable walks there afterwards (§12.4), so following the document alone would teleport the
-  // light and leave the token behind it. Coalesced to one flush per frame, like this module's five
-  // other `refreshToken` listeners (§9.8).
+  // The animated position (§12.4), coalesced to one flush per frame (§9.8).
   Hooks.on("refreshToken", (token) => {
     if (!liveAnchors.size) return;
-    // A drag preview is a clone that KEEPS ITS ID — `this.document.clone({}, {keepId: true})`
-    // (`placeables/placeable-object.mjs:658`) — so it has the anchor's uuid and passes every test
-    // below it. Left alone, the preview and the original both drove the same companion on every
-    // frame of a drag, each writing the other's position back: reported as "a lot of glitching when
-    // clicking to drag the token" on the first test, 2026-08-30.
-    //
-    // The effect settles on drop, which is `registry.usable()`'s answer to the identical problem
-    // (`model/registry.mjs:402-406`) and the module's established position on previews.
+    // A drag preview keeps its id (`placeables/placeable-object.mjs:658`); the effect settles on drop.
     if (token.isPreview) return;
     if (!followsAnimation()) return;
     markMoved(token.document);
   });
 
-  // The one setting read on a per-frame path, so its value is held rather than fetched.
+  // Cached: read on a per-frame path.
   Hooks.on("updateSetting", (setting) => {
     if (setting?.key === "core.visionAnimation") visionAnimation = null;
     // The default token height settings move every token's eye height at once (§12.4.1).
@@ -1063,15 +830,11 @@ export function registerHooks() {
     }
   });
 
-  // Upkeep (§12.5.2). Both are `isWriter`-gated inside, so they are no-ops on every other client.
-  //
-  // `ready` catches whatever happened while nobody was connected — a buff deleted, a world rolled
-  // back, a crash between a toggle and its clear. `canvasReady` is the cheap safety net for the
-  // scene actually being looked at.
+  // Upkeep (§12.5.2), `isWriter`-gated inside.
   Hooks.once("ready", () => reap());
   Hooks.on("canvasReady", () => reap());
 
-  // The hook's own `worldTime`, never `game.time.worldTime` — see `sweep`.
+  // The hook's own `worldTime`; see `sweep`.
   Hooks.on("updateWorldTime", (worldTime) => sweep(worldTime));
 }
 
@@ -1092,8 +855,7 @@ export function status() {
       kind: companion.negative ? "darkness" : "light",
       sourceId: companion.source.sourceId,
       active: companion.source.active,
-      // The trap that would otherwise be invisible: a preview source renders and is ignored by the
-      // model, so this must read false on every row.
+      // Must be false on every row (trap 1).
       isPreview: companion.object.isPreview,
       x: companion.doc.x,
       y: companion.doc.y,

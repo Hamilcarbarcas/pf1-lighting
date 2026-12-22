@@ -1,66 +1,37 @@
 /**
- * A preset edited through Foundry's own light sheet. DESIGN.md §10.2.2.
+ * A preset edited through Foundry's own `AmbientLightConfig`, on a document that is never saved.
+ * The form is harvested on submit. DESIGN.md §10.2.2.
  *
- * The preset editor used to reimplement a subset of the light configuration sheet, which meant a
- * second set of labels, a second layout, and a table that could only ever hold the fields somebody
- * had got round to reproducing. This opens **the real `AmbientLightConfig`** on a document that is
- * never saved, and harvests the form on submit.
+ * Safe because core guards the unsaved document:
+ * - No preview: built only when the document has a placeable (`sheets/ambient-light-config.mjs:104`).
+ * - No write: `_processSubmitData` writes only for a document in its collection, and creates only
+ *   with `canCreate`, which defaults to false (`api/document-sheet.mjs:51,455-463`).
+ * - The document still needs an `_id`, or the sheet treats it as a preview.
  *
- * ## Why an unsaved document is safe here
+ * `renderAmbientLightConfig` fires for subclasses, so `ui/light-config.mjs` injects its fieldset
+ * here unchanged.
  *
- * The same trick as `model/companion.mjs`, and core does the guarding:
- *
- * - **No preview.** `_prepareContext` builds one only `if (options.isFirstRender &&
- *   context.document.object)` (`sheets/ambient-light-config.mjs:104`). This document has no
- *   placeable, so `preview` stays undefined and every preview path returns early —
- *   `_previewChanges`, `_resetPreview`, `_preRender`, `_onClose` all test it. Nothing reaches the
- *   canvas.
- * - **No accidental write.** `DocumentSheetV2._processSubmitData` writes only
- *   `if (document.collection?.has(document.id))`, and creates only `else if (this.options.canCreate)`
- *   — which defaults to false (`api/document-sheet.mjs:51,455-463`). So core's own submit is a no-op
- *   for this document and the override below is purely additive.
- * - **The document still needs an `_id`.** Not for core's sake here but for ours: `isPreview` is
- *   `!!this._original || !this.document.id`, and a preview sheet would take a different path.
- *
- * ## What comes for free
- *
- * `renderAmbientLightConfig` fires for subclasses — `#callHooks` walks the inheritance chain — so
- * `ui/light-config.mjs` injects this module's own Lighting Configuration fieldset with no new code,
- * and reads it back off `app.document` because there is no preview to prefer. The preset editor and
- * the light sheet are now the same form by construction rather than by maintenance.
- *
- * ## What is hidden, and the rule
- *
- * **Anything not harvested is hidden.** A control that submits into nothing is worse than an absent
- * one: it invites a GM to set a value that silently evaporates. So the placement fields go —
- * coordinates and elevation are properties of a light *somewhere*, not of the kind of light this is
- * — along with v14's name, levels and lock, all of which belong to one placed light.
- *
- * Rotation, angle and walls stay, at Hamilcarbarcas's direction (2026-08-30): they say what kind of
- * light this is rather than where it is, and keeping them here is what lets §12.8's item table carry
- * nothing but a preset, a fuel item and a burn time.
+ * Any field not harvested is hidden. Placement fields (coordinates, elevation, v14's name, levels,
+ * lock) belong to a placed light. Rotation, angle and walls stay: they describe the kind of light
+ * (§12.8).
  */
 
 import { MODULE_ID } from "../constants.mjs";
 import { t } from "../i18n.mjs";
 
 /**
- * Fields that live at the document root rather than inside `config`, and are therefore stored in a
- * preset's `placement` bucket rather than its `light` one.
- *
- * @remarks
- * `angle` is deliberately absent: it *is* `LightData` (`config.angle`), so it rides in `light` with
- * the radii and belongs to every consumer including a token's own light. These three do not — a
- * `TokenDocument` has no `walls` on its light and takes its rotation from the token.
+ * Root-level fields, stored in a preset's `placement` bucket rather than `light`. `angle` is
+ * `LightData` and rides in `light`; a token's light has no `walls` and takes rotation from the
+ * token.
  */
 export const PLACEMENT_FIELDS = Object.freeze(["rotation", "walls", "vision"]);
 
-/** Selectors for every control the harvest does not read. Hidden rather than left to mislead. */
+/** Selectors for every control the harvest does not read. */
 const HIDDEN_FIELDS = [
   '[name="x"]',
   '[name="y"]',
   '[name="elevation"]',
-  // v14's AmbientLightConfig adds these; a preset is not placed, so none of them means anything.
+  // v14 additions; meaningless for an unplaced preset.
   '[name="name"]',
   '[name="levels"]',
   '[name="locked"]',
@@ -125,9 +96,8 @@ export class PresetLightConfig extends Base {
   #hide;
 
   static DEFAULT_OPTIONS = {
-    // Not `id: "{id}"`. The inherited default keys the application by document id, which is a fresh
-    // `randomID()` every time this opens — so each edit would register a new application and the old
-    // ones would never be collected.
+    // Fixed id: the inherited `{id}` keys by document id, a fresh `randomID()` per open, which
+    // would leak one application per edit.
     id: "pf1-lighting-preset-light-config",
     classes: ["pf1-lighting-preset-light"],
     form: { closeOnSubmit: true },
@@ -139,13 +109,8 @@ export class PresetLightConfig extends Base {
   }
 
   /**
-   * Always editable.
-   *
-   * @remarks
-   * `DocumentSheetV2#isEditable` asks `document.testUserPermission(user, editPermission)`
-   * (`api/document-sheet.mjs:113-119`), and this document is in no collection for ownership to be
-   * derived from. The window itself is only reachable from the GM-only settings menu, so the
-   * question has already been answered one level up.
+   * Always editable. The document is in no collection, so ownership cannot be derived
+   * (`api/document-sheet.mjs:113-119`); the window is reachable only from a GM-only menu.
    */
   get isEditable() {
     return true;
@@ -157,12 +122,11 @@ export class PresetLightConfig extends Base {
 
     for (const selector of [...HIDDEN_FIELDS, ...this.#hide]) {
       const field = this.element.querySelector(selector);
-      // The whole row, not the input: a label with nothing under it reads as a rendering fault.
+      // Hide the whole row, label included.
       field?.closest(".form-group")?.classList.add("pf1-lighting-off");
     }
 
-    // Third-party rows sit between core's, so the placement fieldset can end up holding nothing but
-    // hidden children and its own legend. Take the legend with them.
+    // Hide a fieldset left with only hidden rows and its legend.
     for (const fieldset of this.element.querySelectorAll("fieldset")) {
       const rows = [...fieldset.querySelectorAll(".form-group")];
       if (rows.length && rows.every((row) => row.classList.contains("pf1-lighting-off"))) {
@@ -174,30 +138,23 @@ export class PresetLightConfig extends Base {
   /** @inheritDoc */
   async _prepareContext(options) {
     const context = await super._prepareContext(options);
-    // Core labels the submit button CREATE for a document its collection does not hold, which is
-    // true and unhelpful — nothing is created.
+    // Core labels the button CREATE for a document outside its collection; nothing is created.
     const submit = context.buttons?.find((button) => button.type === "submit");
     if (submit) submit.label = this.#submitLabel ?? t("Presets.SaveEdits");
     return context;
   }
 
   /**
-   * Harvest the form into the preset instead of updating the document.
+   * Harvest the form into the preset instead of updating the document. `submitData` is already
+   * validated against the schema by `_prepareSubmitData`.
    *
-   * @remarks
-   * `submitData` has already been cleaned and validated against `AmbientLightDocument`'s schema by
-   * `_prepareSubmitData`, so a malformed colour or an out-of-range alpha never reaches the table.
-   * That validation is most of what reusing the real sheet buys.
-   *
-   * `super` is deliberately **not** called. It is a no-op for this document today
-   * (`document.collection.has(id)` is false, `canCreate` is false), and relying on that would make
-   * this quietly start creating stray `AmbientLight`s the day either changes.
+   * `super` is not called: it is a no-op today, and would start creating stray lights if core's
+   * guards changed.
    */
   async _processSubmitData(event, form, submitData) {
     const config = submitData.config ?? {};
 
-    // `negative` decides which branch every consumer takes, and it lives on the preset rather than
-    // inside `light` — the one field that is structural rather than data.
+    // `negative` lives on the preset, not inside `light`.
     const negative = config.negative === true;
     delete config.negative;
 
@@ -206,9 +163,7 @@ export class PresetLightConfig extends Base {
       if (submitData[key] !== undefined) placement[key] = submitData[key];
     }
 
-    // A darkness's two radii are collapsed to their maximum by `PointDarknessSource#_initialize`,
-    // so storing anything but `bright: 0` would record a number that cannot mean what it says. The
-    // hand-built editor enforced this and the native sheet does not, so it is enforced here.
+    // A darkness uses only its larger radius (`PointDarknessSource#_initialize`), so store it as dim.
     if (negative) {
       config.dim = Math.max(config.dim ?? 0, config.bright ?? 0);
       config.bright = 0;

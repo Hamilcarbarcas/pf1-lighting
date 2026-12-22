@@ -46,7 +46,7 @@
  * **Grown by core's vision blur.** Core blurs the vision mask, and its `AlphaBlurFilter` puts the whole
  * ramp on the seen side of an edge (`rgb *= clamp(2a − 1)`). Just past an umbra, then, core treats the
  * ground as partly unseen while a mask stopping at the same edge says "not obstructed", so those pixels
- * blended toward the constant Dark and full fog: a black band (found in play 2026-11-03). The mask is
+ * blended toward the constant Dark and full fog: a black band. The mask is
  * dilated by the blur's reach (its `padding`, which core scales with zoom), so the ramp crossfades from
  * the umbra's own look instead. Spilling the same few pixels into ordinary fog on the other side is
  * harmless. One filter on the mask, run only when it renders.
@@ -69,7 +69,7 @@
  * observer sees casts no fade. One blur for every observer together, redrawn on each vision refresh and
  * on core's mask invalidation. Only toward ground in view: unseen ground is left out of the average (the
  * blur is divided by the blurred seen-or-obstructed ground), so where an umbra meets a darkness or the
- * end of sight it keeps the edge above instead of fading (2026-12-20).
+ * end of sight it keeps the edge above instead of fading.
  *
  * Empty means free: with no obstructed rings no texture is rendered and both shaders are told not
  * to sample them.
@@ -152,7 +152,7 @@ void main() {
 // umbra's depth reaches 0 the weight is continuous and the blur leaves it be; at a deep edge the step
 // becomes a ramp. Averaging lightness alone came out darker than the boundary's value, depth darkening
 // an umbra away from its far edge; the brightest lightness nearby came out brighter, from farther
-// along the edge (both found in play 2026-12-05). Unseen ground counts for nothing, and blue counts what
+// along the edge. Unseen ground counts for nothing, and blue counts what
 // does, for the average below.
 const FEATHER_SOURCE = `${KNOWN}
 void main() {
@@ -275,7 +275,7 @@ export function registerSettings() {
       "current light level under the fog instead of being drawn at Dark. Drawing only: what a " +
       "creature can see is unchanged.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -318,12 +318,12 @@ export function registerSettings() {
 /**
  * One observer's obstructed ground, clipped to what it would see there without the carve: its light
  * perception and sight polygons, not its `los`. Another module may narrow those inside a region and
- * leave `los` alone (Limits' fog does, found in play 2026-11-03), and ground it hides must stay unseen.
+ * leave `los` alone (Limits' fog does), and ground it hides must stay unseen.
  * Read before the carve swaps them for the refresh. One Clipper op per change, nothing when the
  * observer has no obstructed regions.
  *
  * What a darkness hides is cut from the light perception here as the carve cuts it from seen ground, and
- * not from sight, so an umbra ends at a darkness where the ground beside it does (2026-12-20).
+ * not from sight, so an umbra ends at a darkness where the ground beside it does.
  *
  * @param {PointVisionSource} source
  * @param {{obstructed: object[][]}} collected  `withheld.collect(source)`

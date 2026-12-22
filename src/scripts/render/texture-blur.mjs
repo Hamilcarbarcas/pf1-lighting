@@ -1,47 +1,16 @@
 /**
  * Softening the brightness field by blurring the field. DESIGN.md §6.4.4.
  *
- * A blur cannot make a gradient was true of a mesh, not of the field. §7.0 step 5 established that
- * blurring an individual mesh cannot produce a gradient, correctly: a `PIXI.BlurFilter` fades a
- * mesh's alpha at its rim, so what appears there is whatever lies beneath — and beneath a stripe is
- * only the next stripe. Three attempts died on it and the conclusion hardened into a blur not being
- * a gradient.
+ * A blurred mesh only reveals what lies beneath it, but the composited scalar field is a different
+ * matter: a step convolved with a kernel is a ramp in the value, and the consumer maps it to color by
+ * `mix(ambientDaylight, ambientDarkness, level)`. The container takes a filter in the plain case:
+ * `CachedContainer#render` binds the cached texture before `super.render` pushes the filter.
  *
- * It does not carry over. Blurring the composited scalar field is a different operation: a hard step
- * from `0.35` to `1.0` convolved with a kernel is a smooth ramp in the value, and the consumer turns
- * that into a smooth colour by `mix(ambientDaylight, ambientDarkness, level)` as it would any other
- * value. No alpha is involved and there is nothing beneath to reveal.
+ * One screen-space pass softens every boundary at one width without looking at geometry. It gives
+ * up plateau control (corners round slightly) and selectivity. Taps land on a ramp, and the 8-bit
+ * texture has ~85 codes between tiers.
  *
- * §6.4.2's other conclusion — that the container takes no filter — was read off
- * `cached-container.mjs`'s redirect, which fires only when the container is already nested inside a
- * filtered parent, so it is a statement about the nested case. In the plain case
- * `CachedContainer#render` binds the cached texture then calls `super.render`, which is where PIXI
- * pushes the filter; the filter's output goes to whatever render texture was bound at push time,
- * which is the cached one.
- *
- * Better rather than merely shorter. `render/halo.mjs` softens a boundary by enumerating it: four
- * polygon offsets, a boolean per ring, a triangulation and a containment test per vertex, for every
- * ground region, on every repaint. It has cost 41 ms of a repaint, and every artefact of the last
- * two rounds was a property of that machinery rather than of the picture — round joins curving a
- * corner, a fixed arc tolerance faceting a circle, two rings interpolating along a chord.
- *
- * A blur has none of those, never looking at the geometry. It softens every boundary at one width,
- * including the ones nobody enumerated, at the cost of one screen-space pass.
- *
- * What it gives up:
- *
- * - Shape. The ramp is the kernel's; there is no plateau control, and a flat region's corners round
- *   slightly.
- * - Selectivity. It softens boundaries the model might want hard. A live concern while a region
- *   boundary following a wall was supposed to stay crisp (§6.4.2a), and no longer one since §6.4.3
- *   made every brightness boundary a gradient.
- * - Tap count. The `PIXI.BlurFilter` limitation from §7.0 step 5 applies — a fixed number of taps
- *   spread across the radius — but bites far less: the input is a step rather than a stripe, so the
- *   taps land on a ramp, and the 8-bit texture has ~85 codes between adjacent tiers to absorb it.
- *
- * Kept alongside `render/halo.mjs` rather than replacing it, switched by one setting, so the two can
- * be compared on the same scene. If the blur wins, the halos and most of the per-vertex machinery
- * come out with it.
+ * The alternative to `render/halo.mjs`, switched by one setting.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -55,32 +24,12 @@ export const SETTING_SHARP_WALLS = "sharpWalls";
 const MARK = "pf1LightingFieldBlur";
 
 /**
- * How far apart the blur's samples may land, in **screen** pixels. DESIGN.md §6.4.8.
+ * How far apart the blur's samples may land, in screen pixels. DESIGN.md §6.4.8.
  *
  * @remarks
- * `PIXI.BlurFilter`'s taps are spaced `blur / quality` apart and nothing else moves them.
- * `generateBlurVertSource` offsets tap `i` by `(i - 7) * strength` and `BlurFilterPass#apply` sets
- * that strength to `blur / passes`, so at the default quality of 4 with a wide blur the Gaussian is
- * a comb, and a step edge convolved with a comb is a staircase.
- *
- * Measured on the field directly, 2026-08-28: the transect across a boundary changed value every 8
- * screen pixels, its first differences tracing a clean bell —
- * `0.015 0.028 0.051 0.078 0.106 0.126 0.126 0.109 0.078 0.051 0.028 0.012`. The derivative of a
- * blurred step is the kernel, so that bell is the fifteen taps themselves, one per terrace. At the
- * measured zoom `blur ≈ 32`, and `32 / 4 = 8`: arithmetic and measurement agree to the pixel.
- *
- * It reads as banding on straight boundaries and not on curved ones for the reason any regular
- * sampling artefact does — along a straight edge every terrace lines up into a stripe the eye can
- * follow, while around a curve the same terraces stagger and read as texture.
- *
- * Raising `kernelSize` was the wrong knob, and this file had already turned it. More taps at the
- * same spacing makes the kernel wider, not denser: 15 taps spanning `±7 × spacing` is three times
- * the reach of PIXI's default 5 at the same coarseness. Kept at 15 because a wider kernel per pass
- * is a smoother profile once the spacing is fixed, but it was never going to fix the spacing.
- *
- * Two screen pixels sits just under what an eye can pick out of a low-contrast ramp while keeping
- * the pass count bounded. `quality` is the number of passes in each direction, so it is the term
- * that decides the cost.
+ * `PIXI.BlurFilter`'s taps are spaced `blur / quality` apart, so a wide blur at low quality is a
+ * comb and a step becomes a staircase, visible as banding along straight boundaries. `quality`
+ * (passes per direction) decides the cost; `kernelSize` only widens the kernel.
  */
 const TAP_SPACING = 2;
 
@@ -89,15 +38,8 @@ const MIN_QUALITY = 4;
 const MAX_QUALITY = 24;
 
 /**
- * Passes needed to keep the taps within {@link TAP_SPACING} of each other.
- *
- * @remarks
- * From the running blur, not the configured strength: `canvas.addBlurFilter` re-derives `filter.blur`
- * from the stage scale on every zoom (`board.mjs:1657-1670`), so a map zoomed out far enough would
- * otherwise spread the same taps over more screen than they were solved for.
- *
- * PIXI distributes one blur across its passes rather than compounding it, so raising `quality` holds
- * the visible width and only smooths the profile. Nothing has to compensate.
+ * Passes needed to keep the taps within {@link TAP_SPACING} of each other, from the running blur,
+ * which zoom rescales (`board.mjs:1657-1670`). More passes keep the visible width.
  */
 function qualityFor(strength) {
   const blur = strength * (canvas?.stage?.scale?.x ?? 1);
@@ -108,16 +50,9 @@ function qualityFor(strength) {
 let filter = null;
 let lastStrength = null;
 
-/**
- * Blur the composited field instead of enumerating its boundaries?
- *
- * @remarks
- * When on, `render/halo.mjs` emits nothing — the two are alternatives, and applying both softens
- * every boundary twice at two different widths, the state §6.4.3 was written to end.
- */
+/** Blur the composited field instead of enumerating its boundaries? When on, halos emit nothing. */
 export function isEnabled() {
-  // Cached — `light-ramps.cacheKey` and `rampFor` both ask once per light cell per pass, and
-  // `halo.halosFrom` asks on every repaint. See `settings-cache.mjs`.
+  // Cached: asked per light cell per pass.
   return flag(SETTING_BLUR);
 }
 
@@ -129,7 +64,7 @@ export function sharpWalls() {
 }
 
 /* -------------------------------------------- */
-/*  The wall-stopping blur — §6.4.7b            */
+/*  The wall-stopping blur – §6.4.7b            */
 /* -------------------------------------------- */
 
 let composite = null;
@@ -141,7 +76,7 @@ let composite = null;
 const MAX_TAPS = 48;
 
 /**
- * Standard deviation of PIXI's 15-tap kernel, in taps: its centre weight is 0.197448, and
+ * Standard deviation of PIXI's 15-tap kernel, in taps: its center weight is 0.197448, and
  * `1 / (√(2π) × 0.197448) ≈ 2.02`.
  */
 const PIXI_KERNEL_SIGMA = 2.02;
@@ -153,11 +88,9 @@ const BARRIER_MARGIN = 2;
  * The corner pass's rays and the samples along each. Compiled in, like {@link MAX_TAPS}.
  *
  * @remarks
- * The separable passes reach a point by a path that runs one axis and then the other, so around a
- * wall's end or a corner some paths are cut and their neighbours are not. Where that happens the
- * blur shows straight, axis-aligned seams and wedges running off the wall's end. The corner pass
- * redoes the blur at those points only, as rays out from the point that each stop at the first
- * wall, so the blur reaches round a wall's end as far as the point can see and no further.
+ * Around a wall's end the separable passes cut some paths and not their neighbors, leaving
+ * axis-aligned seams. The corner pass redoes the blur there as rays that stop at the first wall, so
+ * the blur reaches around a wall's end as far as the point can see.
  *
  * 24 rays put the samples about 3 screen pixels apart at one σ, where a Gaussian ring carries the
  * most weight. 16 samples to 3σ keep the step under the barrier line's width.
@@ -180,11 +113,8 @@ let cornerPass = true;
  * The wall-stopping blur's kernel at the current zoom, matched to what `PIXI.BlurFilter` draws.
  *
  * @remarks
- * Matched, not re-derived from `width()`, so the picture away from walls is the same with
- * `sharpWalls` on or off. PIXI runs `quality` passes of its kernel at a per-pass tap spacing of
- * `blur / quality`, and Gaussians compound in quadrature, so the visible σ is
- * `2.02 × blur / √quality`. Read off the live filter, which `canvas.addBlurFilter` keeps rescaled
- * on zoom.
+ * Matched, so the picture away from walls is the same either way: Gaussians compound in quadrature,
+ * so the visible σ is `2.02 × blur / √quality`, read off the live filter.
  *
  * @returns {{sigma: number, spacing: number, taps: number}} Screen pixels, except `taps`
  */
@@ -202,20 +132,9 @@ function kernel() {
  * A separable Gaussian whose taps stop at the first wall they reach.
  *
  * @remarks
- * §6.4.7 blurred everything and then chose, per fragment, between the blurred field and the sharp
- * one inside a band around each wall. That seams every boundary that CROSSES a wall: the crossing is
- * a step in one field and a ramp in the other, so the band's outline appears as a line across it.
- * A feathered band (§6.4.7a) only spread the seam, because any share of a hard step is still a
- * hard line.
- *
- * Here there is one field. Each tap walks outward from the fragment, one direction at a time, and
- * stops for good at the first barrier pixel. Weights are renormalized over what was sampled, so a
- * fragment beside a wall is the blur of its own side only: no bleed either way. A boundary crossing
- * the wall is blurred by the taps running along the wall, which never meet it, so it ramps all the
- * way in.
- *
- * Separable, like PIXI's. A path that turns a corner (one direction, then the other) can carry a
- * little brightness around the end of a wall, which is where light does reach anyway.
+ * Each tap walks outward and stops for good at the first barrier pixel, with weights renormalized
+ * over what was sampled: a fragment beside a wall blurs its own side only, and a boundary crossing
+ * the wall ramps all the way in.
  */
 function buildComposite() {
   const Base = foundry.canvas.rendering.filters.AbstractBaseMaskFilter;
@@ -355,8 +274,7 @@ function buildComposite() {
         return;
       }
 
-      // A tap must not be able to step over a wall, so the line must be at least a step wide. The
-      // corner pass steps further than the separable passes, so it sets the width when it runs.
+      // The line must be at least a step wide; the corner pass steps furthest.
       const cornerStep = (3 * sigma) / CORNER_SAMPLES;
       wallMask.requireWidth(Math.max(spacing, cornerPass ? cornerStep : 0) + BARRIER_MARGIN);
 
@@ -415,7 +333,7 @@ export function registerSettings() {
       "dark one picks up the corridor outside. This stops the softening at any wall that " +
       "blocks light, and softens everything else as before.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -433,7 +351,7 @@ export function registerSettings() {
       "the ones the model enumerates. Off uses the per-region gradients instead, which give a " +
       "more controlled ramp shape at a much higher cost.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -445,14 +363,8 @@ export function registerSettings() {
  * Attach, retune or remove the field blur.
  *
  * @remarks
- * Registered through `canvas.addBlurFilter`, which keeps the strength in world units: it stores
- * `_configuredStrength` and re-derives `filter.blur` from the stage scale on every zoom
- * (`board.mjs:1657-1670`). Without it the transition would be a fixed number of screen pixels and
- * appear to widen as the GM zoomed out — the trap `soften.groundSoftness` documents.
- *
- * `padding` matters more than it looks. A filter samples outside its own bounds and the container is
- * exactly screen-sized, so without padding the blur has nothing to reach for at the edges and
- * darkens the border of the map.
+ * Through `canvas.addBlurFilter`, which keeps the strength in world units across zoom
+ * (`board.mjs:1657-1670`). `padding` keeps the map's border from darkening.
  *
  * @returns {object|null} What was applied
  */
@@ -472,9 +384,7 @@ export function sync({ force = false } = {}) {
     return null;
   }
 
-  // Half the transition width: a Gaussian's visible extent is roughly twice its strength, which is
-  // what makes one `transitionWidth` on screen mean the same distance it means to a spill band or a
-  // light's zone.
+  // A Gaussian's visible extent is about twice its strength.
   const strength = width() / 2;
 
   if (!(strength > 0)) {
@@ -493,22 +403,16 @@ export function sync({ force = false } = {}) {
     filter.padding = 0;
   }
 
-  // With walls on, the container carries the wall-stopping blur instead (§6.4.7b), which reads its
-  // kernel off `filter` but never runs it. With them off the PIXI blur is attached directly, so that
-  // path stays exactly what it was.
+  // With walls on, the wall-stopping blur (§6.4.7b) reads its kernel off `filter` instead.
   const outer = sharpWalls() ? wallStoppingFilter() : filter;
   if (container.filters?.[0] !== outer) container.filters = [outer];
 
-  // Zoom moves `filter.blur` without moving `strength`, and the tap spacing derives from the
-  // running blur, so this retunes every sync rather than only when the setting changes.
+  // Retuned every sync: zoom moves `filter.blur`.
   filter.quality = qualityFor(strength);
 
   if (force || lastStrength !== strength) {
     filter._configuredStrength = strength;
-    // The inner blur is what gets registered, not the composite. `canvas.addBlurFilter` stores
-    // `_configuredStrength` and re-derives `.blur` from the stage scale on every zoom
-    // (`board.mjs:1657-1670`), so it needs the object that has a `blur` property — the
-    // `PIXI.BlurFilter`, regardless of who invokes it.
+    // The `PIXI.BlurFilter` is registered, since zoom rescales its `blur`.
     canvas.addBlurFilter(filter);
     lastStrength = strength;
     container.renderDirty = true;
@@ -551,10 +455,8 @@ export function dispose() {
  * Debug readout.
  *
  * @remarks
- * `applied: true` with nothing visibly softer is the interesting failure: the filter is attached but
- * its output is not reaching the cached texture, the open question this file exists to settle.
- * Compare `sampled` either side of a boundary with `render.meshAt()` — a blurred field reads
- * intermediate values there and an unblurred one does not.
+ * `applied: true` with nothing softer: the output is not reaching the cached texture. Compare
+ * `render.meshAt()` either side of a boundary; a blurred field reads intermediate values.
  */
 export function status() {
   const container = canvas?.effects?.illumination?.darknessLevelMeshes;
@@ -563,19 +465,13 @@ export function status() {
     strength: lastStrength,
     // In world units; `blur` is what PIXI is running, which is this times the stage scale.
     running: filter?.blur ?? null,
-    // The banding number. `tapSpacing` is how far apart the blur's samples land on screen in pixels
-    // — `blur / quality`, and nothing else moves it (§6.4.8). Much above `TAP_SPACING` and a
-    // straight boundary shows the kernel's taps as terraces. `quality` at `MAX_QUALITY` with the
-    // spacing still high means the transition width is wider than the pass budget can sample; lower
-    // `transitionWidth` or raise the cap.
+    // `tapSpacing` well above `TAP_SPACING` bands (§6.4.8); at `MAX_QUALITY` the width is too wide.
     quality: filter?.quality ?? null,
     tapSpacing: filter ? +(filter.blur / filter.quality).toFixed(2) : null,
     applied: container?.filters?.[0] === filter && !!filter,
     // Above zero means the halos are also running, which would soften everything twice.
     haloesExpected: !isEnabled(),
-    // §6.4.7b. `sharpWalls: true` with `wall.segments: 0` is the interesting failure: the
-    // wall-stopping blur is running with no walls to stop at, so the picture is an ordinary blur.
-    // `wallKernel` is what it runs, in screen pixels; `spacing` must stay under `wall.drawn`.
+    // §6.4.7b. `wallKernel` in screen pixels; `spacing` must stay under `wall.drawn`.
     sharpWalls: sharpWalls(),
     composited: container?.filters?.[0] === composite && !!composite,
     cornerPass,

@@ -1,48 +1,24 @@
 /**
- * The precedence contest — DESIGN.md §4.1, §3.3.
+ * The precedence contest. DESIGN.md §4.1, §3.3.
  *
- * Pure rules. Nothing here touches the canvas, reads a document or knows what a point is: it takes
- * resolved emitters and suppressors and says what wins. Both consumers need it — `evaluate()` for
- * one point, `field()` for one cell — and neither should drag the other's machinery along.
+ * Pure rules: resolved emitters and suppressors in, what wins out. Shared by `evaluate()` (a point)
+ * and `field()` (a cell).
  *
- * Model B (§4.1): highest level wins, equal levels go to the suppressor. There is exactly one
- * winning suppressor, applied once. Suppressors do not compose with each other — Appendix A.4's
- * rejection of a suppressor pipeline stands, and this file has never had one.
+ * Model B (§4.1): highest level wins, equal levels go to the suppressor. One winning suppressor,
+ * applied once; suppressors never compose (Appendix A.4).
  *
- * A suppressor does two separate things, and conflating them produced the one real model bug found
- * in testing. Darkness both:
+ * The order:
  *
- * 1. removes eligible light sources — nonmagical sources such as torches and lanterns do not
- *    increase the light level in an area of darkness; and
- * 2. drops the resulting illumination one step.
+ * 1. the darkness removes every light it is eligible to block (they contribute nothing, they are
+ *    not dimmed);
+ * 2. it transforms what is left on the ground, the ambient;
+ * 3. the surviving lights apply over that result, as over any other ground.
  *
- * Eligible sources are not merely dimmed. An earlier version folded the two together — every
- * emitter contributed to a baseline that was then reduced once — so three torches inside a darkness
- * came out Dim instead of Dark, the torches never having been removed.
+ * Example: a Dim scene, a mundane light setting Normal, a level-3 magical light raising one step,
+ * and a level-2 darkness reducing by one. The mundane light is blocked; Dim reduces to Dark; the
+ * level-3 light raises Dark to Dim. Answer: Dim.
  *
- * Light that survives applies after the darkness, not instead of it. Reversed 2026-08-29: until
- * then a surviving higher-level light countered the suppressor, short-circuiting the contest so the
- * point resolved to the unsuppressed stack. One rule too many, with a consequence nobody would have
- * asked for — the short circuit returned the stack over every emitter, including the ones the
- * darkness had just blocked, so a daylight-adjacent lamp anywhere in the area silently relit every
- * torch the darkness was putting out.
- *
- * The order is now the one the rules describe, and it is an order rather than a contest:
- *
- * 1. the darkness removes every light it is eligible to block;
- * 2. it transforms what is left standing on the ground, which is the ambient;
- * 3. the surviving lights apply over that result, setting or raising it exactly as they would over
- *    any other ground.
- *
- * Worked example: a Dim scene, a mundane light setting Normal, a level-3 magical light raising one
- * step, and a level-2 darkness reducing by one. The mundane light is blocked; Dim reduces to Dark;
- * the level-3 light raises Dark to Dim. Answer: Dim. Under the old counter rule the same point read
- * Normal or brighter.
- *
- * Step 3 is `stack()` with the transformed ground injected as an absolute entry, so set-level zones
- * contend and bands sum from it — no second implementation of §3.2.1.
- *
- * Hence three categories rather than two:
+ * Step 3 is `stack()` with the transformed ground injected as an absolute entry.
  *
  * | Category | Test | Effect |
  * | --- | --- | --- |
@@ -55,15 +31,11 @@ import { TIER, reduceTiers, clampToTier, stepTier, tierCeiling, tierOf } from ".
 import { ZONE } from "./ramp.mjs";
 
 /* -------------------------------------------- */
-/*  Stacking — DESIGN.md §3.2.1                 */
+/*  Stacking: DESIGN.md §3.2.1                  */
 /* -------------------------------------------- */
 
 /**
- * Resolve a set of emitters at one place into a brightness.
- *
- * @remarks
- * The one place the two zone kinds meet, and they meet by different operations. Set levels contend,
- * light not stacking (§4.2), while relative bands sum:
+ * Resolve a set of emitters at one place into a brightness. Set levels contend (§4.2), bands sum:
  *
  * ```
  * A      = max(every covering inner zone)
@@ -72,16 +44,11 @@ import { ZONE } from "./ramp.mjs";
  * result = max(A, min(A + Σn, ceil))
  * ```
  *
- * Two properties worth naming, both easy to lose in a refactor:
+ * - `ceil` is the max of the caps: a cap states what one source can do alone.
+ * - The outer `max(A, …)` stops a low cap darkening brighter ground, as core's shader does
+ *   (`base-lighting.mjs:380`).
  *
- * - `ceil` is the `max` of the caps, not the `min`. A cap states what that source can do alone, so
- *   a daylight whose band crosses a torch's must not be pulled down to the torch's ceiling.
- * - The outer `max(A, …)` stops a low cap darkening ground already brighter than it; without it a
- *   torch would dim a sunlit field to Normal. Foundry's own shader carries the identical guard at
- *   `base-lighting.mjs:380`.
- *
- * Bands read only `A`, never each other, so this is two passes rather than a fixed point: no
- * ordering, no convergence, no way for two bands to amplify one another.
+ * Bands read only `A`, never each other: two passes, no fixed point.
  *
  * @param {{zone?: number, B?: number, emission?: object}[]} emitters - Each carrying the zone
  *   it contributes through *here*, as resolved by the caller
@@ -95,22 +62,12 @@ export function stack(emitters) {
   for (const e of emitters) {
     if (e.zone === ZONE.BAND) {
       steps += e.steps ?? 0;
-      // `?? e.tier` before `?? TIER.NORMAL`, and the order is the point. This fallback used to be
-      // `TIER.NORMAL` alone while `light-ramps.zonesFor` and `renderer` used `emission.tier`, so a
-      // band whose `cap` went missing was ceilinged at Normal by the model and at the light's own
-      // level by the picture. For a Bright lamp that is the overlay reading Normal while the screen
-      // reads Bright — two answers to one question, and the hardest kind to chase, each half being
-      // individually defensible.
-      //
-      // `normaliseEmission` sets `cap` for anything built from a real light, so this guards
-      // synthetic entries rather than a live path. Aligned 2026-08-28 anyway: a divergence that
-      // fires only on unusual input surfaces on an unusual day.
+      // Falls back to the light's own tier, as `light-ramps.zonesFor` and the renderer do.
       ceiling = Math.max(ceiling, e.cap ?? e.tier ?? TIER.NORMAL);
     } else if (e.zone === ZONE.INNER) {
       absolute = Math.max(absolute, e.tier ?? TIER.DARK);
     } else if (e.B > 0) {
-      // An emitter resolved to a plain brightness with no zone — global illumination, and any
-      // caller holding a value rather than a source. Absolute by definition.
+      // A plain brightness with no zone (global light, the transformed ground): absolute.
       absolute = Math.max(absolute, tierOf(e.B));
     }
   }
@@ -132,13 +89,8 @@ export const DEFAULT_EMITTER = Object.freeze({
   level: 0,
 
   /**
-   * Daylight's special case, and the one thing that still removes a suppressor from play. An
-   * ordinary higher-level light survives a darkness and applies over the level it produced; one
-   * flagged here annihilates with it instead — both effects vanish where they overlap, the ground
-   * reverts to what it would have been with neither cast, and this emitter stops contributing light
-   * of its own there. Other sources in that region are unaffected and unsuppressed.
-   *
-   * Cancels suppressors of its own level or lower.
+   * Daylight: annihilates with suppressors of its own level or lower. Both vanish where they
+   * overlap, as if neither had been cast; other sources there are unsuppressed.
    */
   cancelsDarkness: false,
 });
@@ -155,33 +107,16 @@ export const DEFAULT_SUPPRESSOR = Object.freeze({
   blocksPath: true,
 
   /**
-   * Lowest tier this suppressor can drive an area to.
-   *
-   * Dark by default: not everything capable of darkening an area is capable of supernatural
-   * darkness. Reaching Supernatural Dark is an explicit opt-in per source — deeper darkness sets
-   * `floor: TIER.SUPERNATURAL_DARK`.
+   * Lowest tier this suppressor can drive an area to. Supernatural Dark is opt-in per source:
+   * deeper darkness sets `floor: TIER.SUPERNATURAL_DARK`.
    */
   floor: TIER.DARK,
 });
 
 /**
- * Does this suppressor block sight through it — cast an umbra (§4.3)?
- *
- * @remarks
- * Level 0 means mundane, for suppressors exactly as for emitters. An unlit cellar and a darkness
- * spell both make an area dark, and only one stops the lit courtyard on the far side being seen: in
- * an ordinary dark room the doorway is still visible. That is the difference this predicate names.
- *
- * Two conditions, the level one being the rule rather than a default:
- *
- * - `level >= 1` — magical. A level-0 source is mundane darkness and never casts an umbra, whatever
- *   else it is configured with.
- * - `blocksPath !== false` — an opt-out for magical darkness that is deliberately see-through.
- *   Homebrew; the default is on.
- *
- * Consumed by §4.3's umbra and §4.5.1's blindness, so the two cannot drift apart. It matters most
- * for the case that motivated it: a creature with no darkvision on ordinary unlit ground can still
- * see a lit room 30 ft away, and must not be blinded for standing in the dark.
+ * Does this suppressor block sight through it, casting an umbra (§4.3)? Only magical darkness
+ * (`level >= 1`): in an ordinary dark room the doorway is still visible. `blocksPath: false` opts a
+ * magical darkness out. Shared by §4.3's umbra and §4.5.1's blindness.
  *
  * @param {object|null} suppressor
  * @returns {boolean}
@@ -192,18 +127,11 @@ export function castsUmbra(suppressor) {
 }
 
 /**
- * Does this suppressor hide terrain *inside* it from an observer outside? DESIGN.md §4.5.2.
+ * Does this suppressor hide terrain inside it from an observer outside? DESIGN.md §4.5.2.
  *
- * @remarks
- * Strictly narrower than {@link castsUmbra}, deliberately. Umbra is per-observer geometry; this
- * becomes global sight-blocking edges, which cannot carry a per-observer exception, so it may only
- * fire where the answer is the same for everyone — which is exactly what Supernatural Dark means,
- * as against ordinary Dark, which darkvision handles.
- *
- * Ordinary darkness needs nothing here and would be wrong to include: a normal-sighted creature has
- * `basicSight.range` 0 and gets terrain from light perception alone, so unlit ground is already
- * unpainted for it, while a darkvision creature's radius correctly paints it. Adding edges would
- * break the second case to fix a first that was never broken.
+ * Narrower than {@link castsUmbra}: these become global sight-blocking edges with no per-observer
+ * exception, so only Supernatural Dark, the same for everyone. Ordinary darkness is already
+ * unpainted for normal sight and correctly painted by darkvision.
  *
  * @param {object|null} suppressor
  * @returns {boolean}
@@ -217,27 +145,11 @@ export function blocksSight(suppressor) {
 /*  Eligibility                                 */
 /* -------------------------------------------- */
 
-/**
- * Which emitters a suppressor is allowed to touch. DESIGN.md §3.3 — GMs pick a preset;
- * they do not author predicates.
- */
+/** Which emitters a suppressor is allowed to touch. DESIGN.md §3.3: GMs pick a preset. */
 export const ELIGIBILITY_PRESETS = {
   /**
-   * Darkness: blocks mundane light, and magical light of its own level or lower. A torch and a
-   * level-0 light go out; daylight does not.
-   *
-   * Mundane darkness ranks below level 0, so it blocks nothing (2026-08-29). Level 0 means mundane
-   * for a suppressor exactly as for an emitter — the rule `castsUmbra` has always carried — and an
-   * unlit cellar does not put out a torch carried into it. Without this a level-0 darkness
-   * extinguished every mundane light and every level-0 light spell, on `0 <= 0`.
-   *
-   * Ranked here, not stored. Writing −1 into `level` would mean migrating documents and teaching
-   * `castsUmbra`, `breaks`, `annihilate`, the preset table and the sheet's Mundane dropdown entry a
-   * second sentinel, all for an outcome identical to this line: below level 1 the preset is not
-   * entitled to anything.
-   *
-   * It leaves mundane darkness doing only what it can do: reduce the ambient, and be lit over by
-   * anything at all.
+   * Darkness: blocks mundane light, and magical light of its own level or lower. Mundane darkness
+   * (level 0) blocks nothing: an unlit cellar does not put out a torch. It still reduces the ambient.
    */
   darkness: (emitter, suppressor) =>
     (suppressor.level ?? 0) >= 1 &&
@@ -258,19 +170,9 @@ export function eligibilityFn(spec) {
 }
 
 /**
- * Does this emitter strip a suppressor of its force where the two overlap?
- *
- * @remarks
- * Only daylight does, since 2026-08-29. This used to carry a second clause for ordinary
- * higher-level magical light, under the counter rule the file header records reversing: such a
- * light was held to defeat the darkness outright over its own radius. It no longer defeats anything
- * — it applies after the transform — so the darkness keeps its force there, and this predicate
- * keeps only the case where a light genuinely removes a suppressor from play.
- *
- * That is exactly the distinction the geometry cares about: a daylight takes the region away
- * (`field.resolveRegions` cuts it), while a surviving higher-level light leaves the region standing
- * and merely lights the ground it produced. Reading `breaks` as the-suppressor-is-not-here makes
- * both correct with one predicate.
+ * Does this emitter strip a suppressor of its force where the two overlap? Only daylight. A
+ * surviving higher-level light leaves the region standing and lights the ground it produced;
+ * daylight takes the region away (`field.resolveRegions` cuts it).
  *
  * @param {object} emitter
  * @param {object} suppressor
@@ -281,22 +183,8 @@ export function breaks(emitter, suppressor) {
 }
 
 /**
- * May this suppressor put this emitter out entirely?
- *
- * @remarks
- * `breaks` and `eligibilityFn` composed and named, the pair reading backwards otherwise: an emitter
- * is extinguished when the suppressor is entitled to block it and the emitter does not annihilate
- * the suppressor first.
- *
- * Unchanged by 2026-08-29's narrowing of `breaks`, and worth checking rather than assuming: a
- * higher-level magical light was never extinguished by way of `breaks`, the eligibility half
- * already answering false for it. The clause that went was redundant here and load-bearing only in
- * the geometry.
- *
- * Its one caller today is §3.3.1's origin rule — a light standing inside a darkness that could
- * block it goes out altogether rather than being clipped to what falls outside. Shared here rather
- * than written at that call site so it cannot drift from the pointwise contest, the mistake
- * `resolveTier` was extracted to prevent.
+ * May this suppressor put this emitter out entirely? Entitled to block it, and not annihilated by
+ * it first. Used by §3.3.1's origin rule; shared so it cannot drift from the pointwise contest.
  *
  * @param {object} suppressor
  * @param {object} emitter
@@ -312,14 +200,8 @@ export function extinguishes(suppressor, emitter) {
 /* -------------------------------------------- */
 
 /**
- * Apply a suppressor's effect to a brightness value.
- *
- * Both operations are defined on tiers rather than on `B`, so they quantise — see `reduceTiers`
- * and DESIGN.md Appendix B for the open question about whether a point mid-band should keep its
- * position within it.
- *
- * The floor constrains only `reduce`: `clamp` lowers toward a named tier, and `tierOf` never
- * returns Supernatural Dark on its own — only repeated reduction can drive an area below Dark.
+ * Apply a suppressor's effect to a brightness value. Defined on tiers, so it quantizes (Appendix B).
+ * The floor constrains only `reduce`; `clamp` names its tier.
  */
 export function applyTransform(B, transform, floor = TIER.DARK) {
   switch (transform?.op) {
@@ -337,20 +219,8 @@ export function applyTransform(B, transform, floor = TIER.DARK) {
 /* -------------------------------------------- */
 
 /**
- * Resolve *daylight*-style annihilation before the contest runs.
- *
- * @remarks
- * A pre-pass rather than a branch, because it decides which effects reach the contest at all. Where
- * a `cancelsDarkness` emitter meets a suppressor of its own level or lower, both are struck out:
- * the suppressor stops darkening and the emitter stops lighting, and everything else in that region
- * resolves as if neither had been cast.
- *
- * That separates it from the ordinary higher-level case, where the light keeps shining and the
- * darkness keeps acting, the ground it produced being what the light applies over. Daylight is the
- * only thing that takes the darkness off the board.
- *
- * A canceller is spent only if it cancelled something. Daylight with no darkness around it is just
- * a bright light.
+ * Resolve *daylight*-style annihilation before the contest runs. A pre-pass: it decides what reaches
+ * the contest. A canceller is spent only if it cancelled something.
  *
  * @param {object[]} emitters
  * @param {object[]} suppressors
@@ -399,19 +269,9 @@ function annihilate(emitters, suppressors) {
 /**
  * Resolve emitters against suppressors at one place.
  *
- * @remarks
- * `winner` and `applied` are separate deliberately. A darkness under a surviving level-3 light is
- * present and is the strongest suppressor there, and may still have changed nothing — the light
- * sets a level above anything the transform could produce. Reporting only `winner` made that read
- * as the darkness having won while `B` showed a brightly lit point.
- *
- * `applied` is `B < baseline`, not whether the transform ran. The transform always runs; what
- * matters is whether the light standing over the result overrode it.
- *
- * `winner` is now set in cases that used to report `null`, the old counter branch having returned
- * no winner at all. `evaluate` feeds it to `resolveTier` as a floor and `vision/blindness` asks it
- * whether the point casts an umbra; both are gated on the resolved tier first (`B <= 0` and
- * `tier > SUPERNATURAL_DARK` respectively), so a lit point cannot reach either.
+ * `winner` and `applied` are separate: a darkness under a surviving level-3 light is the strongest
+ * suppressor and may still change nothing. `applied` is `B < baseline`. Consumers of `winner`
+ * (`resolveTier`'s floor, `vision/blindness`) gate on the resolved tier first.
  *
  * @param {{B: number, kind: string, level: number}[]} emitters - Each with the
  *   brightness it contributes *here*, already resolved by the caller
@@ -425,34 +285,23 @@ export function contest(allEmitters, allSuppressors) {
     return { B: ambient, baseline: ambient, winner: null, applied: false, negated: [] };
   }
 
-  // Set levels contend, bands sum — see {@link stack}. Not a plain `max` reduce since 2026-08-23:
-  // a light's outer band raises the prevailing level rather than setting it, so two overlapping
-  // torches are brighter than one (§3.2.1).
-  //
-  // Measured over the original set, including light annihilation is about to strike out, because
-  // `baseline` answers what this place would read with no darkness anywhere.
+  // {@link stack}, over the original set: `baseline` is this place with no darkness anywhere.
   const brightest = (list) => stack(list);
   const baseline = brightest(allEmitters);
 
-  // Daylight resolves before the contest: it removes effects from play rather than competing
-  // within it.
+  // Daylight removes effects from play before the contest.
   const { emitters, suppressors, negated } = annihilate(allEmitters, allSuppressors);
 
   if (!suppressors.length) {
     return { B: brightest(emitters), baseline, winner: null, applied: false, negated };
   }
 
-  // One winner, never a composition. Ties resolve to the first, which is arbitrary but
-  // harmless — equal-level suppressors have equal claim by definition.
+  // One winner, never a composition. Ties go to the first.
   const strongest = suppressors.reduce((best, s) => (s.level > best.level ? s : best));
   const isEligible = eligibilityFn(strongest.eligibility);
 
-  // Three categories, not two — see the note above `contest`. Blocked emitters are dropped: a
-  // torch inside a darkness does not dim, it stops counting.
-  //
-  // Equal-level magical light needs no special case: the `darkness` preset blocks magical light of
-  // its own level or lower, so a level-2 light inside a level-2 darkness is already blocked and the
-  // suppressor prevails (§4.1).
+  // Blocked, over or ground (see the header). Equal-level magical light is blocked by the
+  // `darkness` preset, so the suppressor prevails (§4.1).
   const over = [];
   const ground = [];
   for (const e of emitters) {
@@ -460,17 +309,11 @@ export function contest(allEmitters, allSuppressors) {
     (e.kind === "ambient" ? ground : over).push(e);
   }
 
-  // Step 2 — the transform acts on the ground, which is the ambient and nothing else. That is what
-  // a darkness reduces: not the baseline, which would fold back in the very lights step 1 removed,
-  // and not the surviving lights, which have not been applied yet.
+  // Step 2: the transform acts on the ground only.
   const B0 = applyTransform(brightest(ground), strongest.transform, strongest.floor ?? TIER.DARK);
 
-  // Step 3 — surviving light applies over that result, by the ordinary stacking rules. A set
-  // level contends with `B0`, a band raises from it. `stack` reads a zone-less entry as an
-  // absolute brightness, which is exactly what the transformed ground is.
-  //
-  // `over.length` guards nothing but a wasted array: `stack([{B: B0}])` answers `B0` for every
-  // value including 0, since `tierOf(0)` is Dark and `tierCeiling(Dark)` is 0 again.
+  // Step 3: surviving light stacks over `B0`, a zone-less absolute entry. Skipped with nothing
+  // over: `stack` would lift `B0 = 0` to Dark's ceiling.
   const B = over.length ? stack([{ B: B0 }, ...over]) : B0;
 
   return { B, baseline, winner: strongest, applied: B < baseline, negated };

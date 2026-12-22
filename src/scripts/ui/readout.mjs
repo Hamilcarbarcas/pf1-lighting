@@ -1,24 +1,11 @@
 /**
- * The light-level readout — DESIGN.md §8.2 step 2.
+ * The light-level readout. DESIGN.md §8.2 step 2.
  *
- * A fresh implementation against this module's API, not a reparenting of
- * `pf1-light-level-tooltip`; that module stays alive standalone for anyone using it.
+ * A cursor-following chip showing the light level under the pointer or a hovered token, and for
+ * the GM why ("Dim, reduced from Normal by darkness"). Reads the model through `evaluate()`.
+ * Independent of `pf1-light-level-tooltip`, which stays usable standalone.
  *
- * Two things it does that the standalone cannot, both because it reads the model rather than
- * re-deriving light from Foundry's source data:
- *
- *   - The level under the cursor, continuously, not only on token hover.
- *   - Why: "Dim, reduced from Normal by darkness" rather than just "Dim". The model already
- *     computes the baseline and the deciding suppressor (§4.1), and throwing that away at the last
- *     step would waste the point of `evaluate()`.
- *
- * It is also the first consumer of the public API, which proves the API usable before the renderer
- * depends on it. Two model bugs during development were found by reading `evaluate()` output by
- * hand and noticing a wrong number; this puts that on screen continuously instead.
- *
- * Plain DOM rather than ApplicationV2: a cursor-following chip with no frame, header, interaction
- * or lifecycle worth managing. ApplicationV2 buys nothing and fights the one thing that matters,
- * following the pointer at frame rate.
+ * Plain DOM rather than ApplicationV2: a frameless chip that follows the pointer at frame rate.
  */
 
 import { MODULE_ID, setSettingVisibility } from "../constants.mjs";
@@ -35,25 +22,14 @@ export const SETTING_ENABLED = "readoutEnabled";
 export const SETTING_DETAIL = "readoutDetail";
 
 /**
- * Whether the readout is the GM's alone.
+ * Whether the readout is the GM's alone. World scope, so Foundry hides it from players
+ * (`applications/settings/config.mjs:67`).
  *
- * @remarks
- * World scope. Foundry hides a world-scoped setting from non-GM clients outright
- * (`applications/settings/config.mjs:67`), so the scope does the GM-only half of the job for free.
- *
- * Defaults off since 2026-08-29, reversing the original. The old default was on, on the argument
- * that the light level is information a player's character has to work out, so the GM should opt
- * players in. That argument was answered by the other half of the pair instead:
- * {@link SETTING_ENABLED} now defaults off as well, so nobody including the GM sees the chip until
- * they ask, and this switch decides only whether a player is allowed to ask. Withholding the
- * permission as well made the feature invisible twice over.
- *
- * The two defaults are load-bearing together and neither reads correctly alone: available to
- * everyone, shown to no one.
+ * Defaults off, as does {@link SETTING_ENABLED}: available to everyone, shown to no one until asked.
  */
 export const SETTING_DM_ONLY = "readoutGmOnly";
 
-/** CSS modifier per tier, so the chip can carry a colour cue. */
+/** CSS modifier per tier, for the chip's color cue. */
 const TIER_CLASS = {
   [TIER.SUPERNATURAL_DARK]: "supernatural",
   [TIER.DARK]: "dark",
@@ -68,17 +44,8 @@ let pointer = { x: 0, y: 0 };
 let frame = null;
 
 /**
- * Is the pointer over the scene itself, with nothing on top of it?
- *
- * @remarks
- * The chip used to follow the cursor across sheets, dialogs and the sidebar, reporting the light
- * level at whatever canvas position happened to be underneath (2026-08-26). It is a readout of the
- * scene and has no business being drawn over a character sheet.
- *
- * Answered from the `mousemove` target rather than by hit-testing rectangles, which makes
- * no-window-in-the-way fall out for free: the target is the topmost element under the pointer, so
- * anything drawn over the board — a sheet, a menu, a tooltip, the HUD's buttons — reports itself
- * instead of `#board` and the chip goes away.
+ * Is the pointer over the scene with nothing on top of it? Set from the `mousemove` target, the
+ * topmost element, so any sheet, menu or HUD button over the board hides the chip.
  */
 let overBoard = false;
 
@@ -91,14 +58,8 @@ const gmOnly = () => {
 };
 
 /**
- * Is the readout this user's to have at all?
- *
- * @remarks
- * Kept separate from {@link showing}, and the first version's failure to is instructive: the hotkey
- * toggled on and never off (2026-08-26). One function answering both questions returns `false` for
- * a player under the GM-only switch however their own preference is stored, so `!enabled()` is
- * permanently `true` and the keybinding writes `true` every press. A toggle must read the thing it
- * writes, which is never the effective answer when that has a second term in it.
+ * Is the readout this user's to have at all? Separate from {@link showing}: the keybinding must
+ * toggle the stored preference, not the effective answer.
  */
 const available = () => game.user?.isGM === true || !gmOnly();
 
@@ -145,28 +106,11 @@ export function hold() {
 /* -------------------------------------------- */
 
 /**
- * The name to show for a hovered token, never leaking what this user should not see.
+ * The name to show for a hovered token, without leaking what this user should not see.
  *
- * @remarks
- * The chip is the module's only player-facing surface that prints a token's name, so it is the only
- * place this can leak from — the probes and the overlay are console tools, and the canvas nameplate
- * is already substituted by the randomizer itself.
- *
- * Two layers, in order, answering different questions:
- *
- * 1. `pf1-token-randomizer`'s obscured name, if that module is present and its gate applies. A DM
- *    authors a replacement name on a token and the module shows it to anyone below Observer; a
- *    feature printing `token.name` instead hands back the real one. Routed through its own
- *    `shouldObscure`/`getObscuredName` rather than re-reading the flags, so the policy lives in one
- *    place and cannot drift — which that module's own comment asks for.
- * 2. Foundry's native nameplate visibility, which applies with or without that module. A token whose
- *    nameplate is hidden from a player is not a token whose name should appear in a tooltip six
- *    inches away.
- *
- * A soft tie-in and nothing more: no manifest relationship, no notification, no startup check. The
- * module is looked up per call and its absence is simply the first layer not applying. `tr?.active`
- * matters as well as `tr?.api` — an installed-but-disabled module keeps its entry in `game.modules`
- * and, its API being assigned at its own `setup`, would have no `api` to call anyway.
+ * 1. `pf1-token-randomizer`'s obscured name, through its own `shouldObscure`/`getObscuredName`,
+ *    when that module is active (looked up per call; a soft dependency).
+ * 2. Foundry's nameplate visibility: a name hidden on the plate is hidden here.
  *
  * @param {Token} token - The placeable, not the document
  * @returns {string}
@@ -184,18 +128,14 @@ function tokenLabel(token) {
   if (doc.actor?.testUserPermission(game.user, CONST.DOCUMENT_OWNERSHIP_LEVELS.LIMITED)) {
     return doc.name;
   }
-  // `HOVER` and `ALWAYS` show the plate to everyone; the owner-only and control-only modes are the
-  // ones worth hiding a name for.
+  // `HOVER` and `ALWAYS` show the plate to everyone.
   const shownToAll = [CONST.TOKEN_DISPLAY_MODES.HOVER, CONST.TOKEN_DISPLAY_MODES.ALWAYS];
   return shownToAll.includes(doc.displayName) ? doc.name : "???";
 }
 
 /**
- * @remarks
- * GM-gated in the feature as well as the menu. The world scope already hides the control from
- * players; this makes it impossible for the explanation to reach one even when the GM has shared the
- * readout. The why — reduced from normal, darkness cancelled by daylight — is a statement about
- * causes the character has no way to know, which is a different thing from the level itself.
+ * GM-only in the feature as well as the menu: the cause of a level is not something a character can
+ * know.
  */
 const detailed = () => {
   try {
@@ -222,7 +162,7 @@ function evaluateToken(token) {
     .map((point) => ({ result: evaluate({ x: point.x, y: point.y, elevation }), point }))
     .sort((a, b) => b.result.B - a.result.B);
   const { result, point } = results[majorityIndex(results.length)];
-  // The chosen sample is carried out, so the umbra clamp applies where the level was measured.
+  // Carry the chosen sample, so the umbra clamp applies where the level was measured.
   return { ...result, point: { x: point.x, y: point.y, elevation } };
 }
 
@@ -231,16 +171,10 @@ function evaluateToken(token) {
 /* -------------------------------------------- */
 
 /**
- * Has this token stopped being the hovered one without the hook saying so?
- *
- * @remarks
- * Two Foundry paths end a hover without firing `hoverToken`, and both froze the chip on a token's
- * name and level until it was hovered again (§10.6): destruction, and release of control, which
- * assigns `hover = false` directly (`placeable-object.mjs:643`) and so silences the later hover-out
- * as well.
- *
- * `token.hover` rather than `canvas.tokens.hover`: it is the flag `_onHoverOut` gates the hook on,
- * and the layer's pointer is nulled unconditionally, so it goes stale when two tokens overlap.
+ * Has this token stopped being hovered without `hoverToken` firing? Destruction and release of
+ * control (which sets `hover = false` directly, `placeable-object.mjs:643`) both end a hover
+ * silently (§10.6). Reads `token.hover`, not `canvas.tokens.hover`, which goes stale when tokens
+ * overlap.
  *
  * @param {Token} token - The placeable, not the document
  * @returns {boolean}
@@ -250,14 +184,9 @@ function hoverLost(token) {
 }
 
 /**
- * Re-derive the hovered token from the canvas instead of from the hook stream.
- *
- * @remarks
- * The escape hatch, run when the readout is switched off and on (§10.6). {@link hoverLost} clears a
- * stale reference by itself, so this is for the residual — a hover left stuck *true* by a
- * `MouseInteractionManager` state reset (`mouse-handler.mjs:435`) — which only a positional test can
- * see through. That test is restricted to a pointer on the board, so hovering a combatant row still
- * reads out its token.
+ * Re-derive the hovered token from the canvas, run when the readout is toggled (§10.6). Catches a
+ * hover left stuck true by a `MouseInteractionManager` reset (`mouse-handler.mjs:435`). The
+ * positional test applies only over the board, so a combat-tracker hover still reads out.
  */
 function resync() {
   const candidate =
@@ -274,12 +203,7 @@ function resync() {
 /*  Rendering                                   */
 /* -------------------------------------------- */
 
-/**
- * The explanatory half of the chip.
- *
- * Deliberately says nothing when nothing happened. A suppressor that is merely present is not news;
- * one that changed the answer is.
- */
+/** The explanation line. Null when no suppressor changed the answer. */
 function reasonFor(result) {
   if (result.negated?.length) {
     return t(result.negated.length > 1 ? "Readout.CancelledMany" : "Readout.CancelledOne");
@@ -287,9 +211,7 @@ function reasonFor(result) {
   if (!result.winner) return null;
   if (!result.applied) return t("Readout.NoEffect");
   if (result.baselineTier > result.tier) {
-    // Lower-cased here rather than carrying a second set of tier strings: the chip runs the sentence
-    // on from "reduced from", and a language where that is wrong wants its own phrasing for the
-    // whole line, which `Readout.ReducedFrom` is free to give it.
+    // Lower-cased to run on from "reduced from"; other languages can rephrase `Readout.ReducedFrom`.
     return t("Readout.ReducedFrom", { tier: tierLabel(result.baselineTier).toLowerCase() });
   }
   return t("Readout.Suppressed");
@@ -299,12 +221,10 @@ function update() {
   frame = null;
   if (!element) return;
 
-  // A hovered token can stop being hovered without saying so — see `hoverLost`.
+  // See `hoverLost`.
   if (hovered && hoverLost(hovered)) hovered = null;
 
-  // `hovered` is allowed through without `overBoard`: a token can be hovered from the combat tracker
-  // or with the pointer over the token HUD, and its level is the answer in both cases. The exemption
-  // rests on `hovered` being live, which is `hoverLost`'s job above, not `overBoard`'s.
+  // A live `hovered` passes without `overBoard`: combat-tracker and token-HUD hovers still read out.
   if (!enabled() || !canvas?.ready || (!overBoard && !hovered)) {
     element.style.display = "none";
     return;
@@ -312,8 +232,7 @@ function update() {
 
   let result;
   let label = null;
-  // Elevation of a roof drawn over the cursor, or null. A hovered token is under any roof, never on
-  // it, so only the cursor path asks.
+  // Elevation of a roof drawn over the cursor, or null. Cursor path only: a token is never on a roof.
   let roof = null;
   if (hovered) {
     result = evaluateToken(hovered);
@@ -324,7 +243,7 @@ function update() {
       element.style.display = "none";
       return;
     }
-    // §6.2.12. The screen shows the roof's light there, not the room's, and so must the chip.
+    // §6.2.12: report the roof's light, as the screen shows.
     roof = roofAt(point);
     result = {
       ...evaluate({ x: point.x, y: point.y, elevation: groundElevation() }, { roof }),
@@ -332,30 +251,16 @@ function update() {
     };
   }
 
-  // The readout is a view, so it reports what the view sees. `evaluate()` is god's eye with no
-  // observer, so it cannot know a darkness lies between the selected token and this point (§4.3) —
-  // which is why the chip went on calling a lit room bright while the screen correctly had it
-  // shadowed. The model was never wrong; the readout asked the wrong one of its two questions.
-  //
-  // `null` means god's eye, where there is no observer and so no clamp, and the raw tier is then the
-  // right answer rather than a fallback.
-  //
-  // Neither clamp reaches a roof: both are painted at ground and fail its depth test (§6.2.12).
+  // Report what the view sees. `evaluate()` has no observer, so the viewer's umbra clamp (§4.3) is
+  // applied here. `null` from `viewerTier` means god's eye: no clamp. Neither clamp reaches a roof
+  // (§6.2.12).
   const seen = roof === null ? viewerTier(result.point) : null;
   const clamped = seen !== null && seen < result.tier ? seen : null;
 
-  // The second half of the same argument, and the term the umbra clamp does not cover: a wall.
-  // `viewerTier` asks the model, and §4.3.1's unseen clamp is deliberately render-only, so ground the
-  // viewer simply cannot see was reported at whatever the model says is there while the screen drew
-  // it dark. Applied as a floor rather than an assignment, for the reason `applyShadows` skips cells
-  // already below a clamp: a supernatural darkness behind a wall is not made brighter by the wall.
-  //
-  // Not for a token this user can see, though. A token seen over a wall (astora-mod's sight over walls)
-  // stands on ground the viewer cannot see, so the floor would call it Dark whatever light it stands
-  // in; the token itself is what is seen, and its light is the answer (reported 2026-10-08).
-  //
-  // A roof is unseen the same way, out of every view and not revealed (§4.3.3), which the screen
-  // draws as fog whatever light falls on it. Only the withheld term is skipped there, being ground.
+  // The unseen clamp (§4.3.1, render-only in the model): ground the viewer cannot see reads at most
+  // Dark, as a floor so a darker level is kept. Skipped for a token this user can see, which may stand
+  // on unseen ground (sight over walls). A roof is unseen as fog (§4.3.3); only the withheld term is
+  // skipped there.
   const tokenSeen = !!hovered && hovered.visible && !hovered.document.hidden;
   const unseen = !tokenSeen && unseenAt(result.point, { surface: roof !== null });
   const tierShown = unseen
@@ -397,12 +302,7 @@ function update() {
   element.style.top = `${pointer.y + 16}px`;
 }
 
-/**
- * Batch DOM work to one write per frame.
- *
- * `evaluate` is 0.0025 ms (§9.7), so the model could be queried on every mousemove event without
- * noticing. Layout and paint could not, and mousemove fires well above frame rate.
- */
+/** Batch DOM work to one write per frame; mousemove fires above frame rate (§9.7). */
 function schedule() {
   frame ??= requestAnimationFrame(update);
 }
@@ -418,13 +318,10 @@ export function registerSettings() {
     scope: "user",
     config: true,
     type: Boolean,
-    // Off for everyone, GM included (2026-08-29). A per-user preference with a keybinding, so the
-    // cost of it being off is one keypress and the cost of it being on is a chip following the
-    // cursor of somebody who never asked for one.
+    // Off for everyone, GM included; one keypress turns it on.
     default: false,
     onChange: () => {
-      // Off and on again is the escape hatch, so the toggle re-derives the hover rather than
-      // resuming with whatever it was holding. See `resync`.
+      // Toggling re-derives the hover; see `resync`.
       resync();
       schedule();
     },
@@ -436,11 +333,10 @@ export function registerSettings() {
     scope: "world",
     config: true,
     type: Boolean,
-    // Off — players may have the readout if they turn it on. See the note on the constant.
+    // Off: players may turn the readout on.
     default: false,
     onChange: () => {
-      // A player who may no longer have the readout must not keep a row for it: the switch takes
-      // the feature away, so it takes its control surface with it.
+      // Hide the preference row from a player who no longer has the readout.
       syncVisibility();
       resync();
       schedule();
@@ -450,9 +346,7 @@ export function registerSettings() {
   game.settings.register(MODULE_ID, SETTING_DETAIL, {
     name: "PF1LIGHTING.Setting.readoutDetail.Name",
     hint: "PF1LIGHTING.Setting.readoutDetail.Hint",
-    // World rather than client, and the scope does two jobs: it hides the control from players
-    // (`applications/settings/config.mjs:67`), and it says what the setting is — whether
-    // explanations exist at this table, not whether one GM likes seeing them.
+    // World scope: hidden from players, and a table-wide choice.
     scope: "world",
     config: true,
     type: Boolean,
@@ -465,13 +359,10 @@ export function registerKeybindings() {
   game.keybindings.register(MODULE_ID, "toggleReadout", {
     name: "PF1LIGHTING.Keybind.toggleReadout.Name",
     hint: "PF1LIGHTING.Keybind.toggleReadout.Hint",
-    // Alt+L matches `pf1-light-level-tooltip`'s binding, deliberately: this replaces it, and Foundry
-    // fires both if that module is also active and bound the same way.
+    // Alt+L, the same as `pf1-light-level-tooltip`, which this replaces.
     editable: [{ key: "KeyL", modifiers: ["Alt"] }],
     onDown: () => {
-      // Not consumed when the readout is not this user's to toggle. Returning `false` lets the press
-      // fall through to any lower-precedence binding — `pf1-light-level-tooltip` binds the same
-      // chord — which beats a notification saying no.
+      // Not this user's: return `false` so the press falls through to other bindings.
       if (!available()) return false;
 
       const next = !showing();
@@ -485,13 +376,8 @@ export function registerKeybindings() {
 }
 
 /**
- * Take the readout's own row away from a user who cannot have the readout.
- *
- * @remarks
- * `SETTING_ENABLED` is user-scoped, being a personal preference, so Foundry's own rule about
- * hiding world settings from players does not reach it and a player under the GM-only switch was
- * left with a control that did nothing (2026-08-26). Re-run whenever the GM's switch changes rather
- * than only at `ready`, since it can change while a player is looking at it.
+ * Hide the user-scoped preference row from a user who cannot have the readout. Foundry hides only
+ * world settings from players. Re-run when the GM's switch changes.
  */
 function syncVisibility() {
   setSettingVisibility(SETTING_ENABLED, available());
@@ -513,8 +399,7 @@ export function registerHooks() {
       schedule();
     });
 
-    // Leaving the window entirely fires no further `mousemove`, so without this the chip stays where
-    // it was last drawn.
+    // Leaving the window fires no further `mousemove`.
     document.addEventListener("mouseleave", () => {
       overBoard = false;
       schedule();
@@ -528,41 +413,21 @@ export function registerHooks() {
     schedule();
   });
 
-  // The light under a stationary cursor can change without the cursor moving — a lit token walking
-  // past, a door opening, dawn breaking. Cheap to cover: `update` is rAF-batched and `evaluate` is
-  // 0.0025 ms, so re-running on these costs nothing.
-  //
-  // `refreshToken` also drives `hoverLost`: every path that ends a hover silently sets `refreshState`
-  // on the way through, so the guard runs at once rather than waiting for the pointer to move.
+  // The light under a still cursor can change (a token walks past, a door opens). `refreshToken` also
+  // drives `hoverLost`: every silent hover end sets `refreshState`.
   Hooks.on("refreshToken", schedule);
   Hooks.on("refreshAmbientLight", schedule);
   Hooks.on("initializeLightSources", schedule);
 
-  // The picture changing is the one signal that covers everything the chip now reports, the unseen
-  // clamp included — a door opening moves the line of sight under a stationary cursor without moving
-  // a token or a light.
+  // Covers everything else the chip reports, the unseen clamp included.
   Hooks.on(PAINTED_HOOK, schedule);
 
-  // A token can stop being hovered by being deleted or by the canvas going away, neither of which
-  // fires `hoverToken`.
-  //
-  // Deletion was named here and not handled: deleting a hovered token froze the tooltip at that
-  // value until another token was hovered (2026-08-29). The chip did not merely go stale — `update`
-  // kept re-evaluating a destroyed placeable, and the next `hoverToken(true)` was the only thing
-  // that could replace it.
-  //
-  // Cleared on `deleteToken` rather than left to `update`'s liveness guard, the two answering
-  // different questions: the guard stops a destroyed token being read, this puts the chip back on
-  // the point under the cursor, which is what it would have shown had the token never been there.
+  // Deletion and canvas teardown fire no `hoverToken`. Clearing here puts the chip back on the
+  // cursor point at once.
   Hooks.on("deleteToken", (doc) => {
-    // Identity through the document, never through `token.id`. `PlaceableObject#id` is a getter for
-    // `this.document.id`, and the placeable is being torn down around this hook, so the convenient
-    // test is the one that can throw inside a hook callback.
+    // Compare documents: `token.id` reads through a placeable being torn down and can throw.
     if (hovered && (hovered.document === doc || hovered.document?.id === doc?.id)) hovered = null;
-    // Unconditional rather than only for the hovered case: the token may have been carrying a light,
-    // so the level under the cursor can change whichever token went. It also covers an identity test
-    // that missed — `update`'s liveness guard then clears the reference, but only if something asks
-    // it to run.
+    // Always: the deleted token may have carried a light.
     schedule();
   });
 

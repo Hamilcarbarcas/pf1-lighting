@@ -1,33 +1,12 @@
 /**
- * The preset editor — a sub-window off the module settings. DESIGN.md §10.2.
+ * The preset editor: a sub-window off the module settings. DESIGN.md §10.2.
  *
- * `model/presets.mjs` holds PF1's vocabulary: a GM places a deeper darkness, not `level: 3` plus
- * `reduce 2` plus a Supernatural floor, correct and in agreement with each other. This is where that
- * vocabulary stops being the module's and becomes the world's — new entries for whatever a table
- * uses, and the shipped ones retuned to house numbers.
+ * A preset list, a name field and an Edit light button that opens the real light sheet
+ * (`ui/preset-light-config.mjs`, §10.2.2). The name lives here because a light has no name field.
  *
- * **This window is a list, a name and a button** (§10.2.2, 2026-08-30). It used to reimplement most
- * of `AmbientLightConfig`, which bought a second set of labels, a second layout to keep in step, and
- * a table that could hold only the fields somebody had got round to reproducing. *Edit light* now
- * opens the real sheet on an unsaved document — `ui/preset-light-config.mjs` — so editor and sheet
- * are one form by construction rather than by maintenance.
- *
- * The name stays here because a light has no name: there is no field on that sheet to borrow and
- * nowhere honest to put one.
- *
- * What is edited is a working copy. Nothing reaches the setting until Save — including edits made in
- * the light sheet, which writes back through a callback into this copy rather than into the setting.
- * Close without saving discards the lot. That is what a GM assumes without being told, at the cost
- * of one field of state.
- *
- * The key is identity and the label is not. A document records where its numbers came from in
- * `config.preset`, which is history — so renaming a preset keeps its key and the documents
- * referencing it stay attached, while deleting one leaves those documents holding a dead key, which
- * reports as Custom and changes nothing, nothing in the model reading `preset` at all. See §10.2.
- *
- * Editing a preset does not reach back into lights already placed from it: `applyPreset` writes
- * values when it is chosen and nothing re-reads the table afterwards. The one-way sync seen from the
- * far side, and the window says so rather than leaving it to be discovered.
+ * Edits go to a working copy, the light sheet's included; nothing is stored until Save. The key is
+ * identity, the label is not: renaming keeps documents attached, deleting leaves them on a dead key
+ * that reads as Custom. Editing a preset does not change lights already placed from it.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -81,9 +60,8 @@ const blankPreset = () => ({
     steps: 1,
     cap: TIER.NORMAL,
   },
-  // A full appearance, because `model/presets.APPEARANCE` requires every preset to state every
-  // field — a new preset omitting them is exactly the entry that would let the previous preset's
-  // colour survive being replaced.
+  // Every appearance field (`model/presets.APPEARANCE`), so a previous preset's values cannot survive
+  // a swap.
   light: {
     bright: 20,
     dim: 40,
@@ -99,19 +77,12 @@ const blankPreset = () => ({
 /*  The application                             */
 /* -------------------------------------------- */
 
-/**
- * @remarks
- * Built by hand rather than through `HandlebarsApplicationMixin`. The module has no `templates/`
- * directory and this would be the only thing in it, so a template would put half of one window's
- * markup in a second file and a second language for the sake of a list and a form. §10.6's settings
- * menu is where that trade changes.
- */
+/** Built by hand rather than with Handlebars: the module has no `templates/` directory. */
 class PresetEditor extends foundry.applications.api.ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "pf1-lighting-preset-editor",
     tag: "form",
-    // `pf1-lighting-rows` is the layout scope this window shares with the fieldset injected into
-    // the light sheet, so the two forms cannot drift apart. See `styles/config.css`.
+    // Layout scope shared with the fieldset injected into the light sheet (`styles/config.css`).
     classes: ["pf1-lighting", "preset-editor", "pf1-lighting-rows"],
     window: {
       title: "PF1LIGHTING.Presets.Title",
@@ -187,18 +158,7 @@ ${
 
   /* -------------------------------------------- */
 
-  /**
-   * The pane for one preset — a name, and a button to the real light sheet.
-   *
-   * @remarks
-   * This used to reimplement most of `AmbientLightConfig`, which meant a second set of labels, a
-   * second layout, and a table that could hold only the fields somebody had got round to
-   * reproducing. §10.2.2 replaced it with the sheet itself, opened on a document that is never
-   * saved (`ui/preset-light-config.mjs`).
-   *
-   * The name stays here rather than moving into that sheet: a light has no name, so there is no
-   * field on it to borrow and nowhere honest to put one.
-   */
+  /** The pane for one preset: a name, and a button to the real light sheet. */
   #pane(preset) {
     return `
 <div class="form-group">
@@ -226,14 +186,8 @@ ${
   }
 
   /**
-   * One delegated listener rather than one per control, because the controls come and go with
-   * the branch and a per-control listener would have to be re-bound on every re-render.
-   *
-   * @remarks
-   * A stable bound field, removed before it is added. `_onRender` fires on every render and
-   * `this.element` survives them, only the content inside being replaced, so an anonymous handler
-   * would stack one copy per render and each copy would harvest and re-render — the shape of bug
-   * that looks like the window getting slower the longer it is open.
+   * One delegated listener, as a stable bound field removed before it is added: `_onRender` runs on
+   * every render and `this.element` survives them.
    */
   #onChange = (event) => {
     const name = event.target?.name;
@@ -246,8 +200,7 @@ ${
       return;
     }
 
-    // Only the name is left in this window; everything else moved to the light sheet (§10.2.2).
-    // Harvest without re-rendering, or the input rebuilds under the GM's cursor on every keystroke.
+    // The name field: harvest without re-rendering, or the input rebuilds under the cursor.
     this.#harvest();
   };
 
@@ -261,14 +214,7 @@ ${
   /*  Working copy                                */
   /* -------------------------------------------- */
 
-  /**
-   * Read the visible pane back into the working copy.
-   *
-   * @remarks
-   * One field. Everything else a preset holds is edited through the light sheet, which writes
-   * straight into the working copy via its `onSave` callback (§10.2.2) — so there is nothing else
-   * here to read back, and nothing that can be lost by switching preset mid-edit.
-   */
+  /** Read the name back into the working copy; the light sheet writes the rest via `onSave`. */
   #harvest() {
     if (!this.#current) return;
     const label = this.element.querySelector('[name="label"]')?.value?.trim();
@@ -280,14 +226,8 @@ ${
   /* -------------------------------------------- */
 
   /**
-   * Open the real light sheet on the current preset.
-   *
-   * @remarks
-   * The sheet writes back through `onSave` into the working copy, not into the setting, so an edit
-   * is still discarded by closing this window without saving — the rule the rest of the editor has
-   * always followed, kept across a window boundary.
-   *
-   * `#harvest` first, or a name typed and not yet blurred is lost behind the sheet.
+   * Open the real light sheet on the current preset. It writes back into the working copy, so
+   * closing without Save still discards. Harvest first, or an unblurred name edit is lost.
    */
   static #onEdit() {
     if (!this.#current) return;
@@ -346,13 +286,7 @@ ${
     this.render();
   }
 
-  /**
-   * @remarks
-   * The visible pane is harvested first. `FormDataExtended` would not do it: the fields are typed by
-   * hand — `negative` is a select of two words, a darkness's radius is one field standing for two,
-   * and `transform` is a nested object whose shape depends on another control — so building the
-   * entry is exactly the work {@link #harvest} already does on every change.
-   */
+  /** Harvest the visible pane, then store the working copy. */
   static async #onSubmit() {
     this.#harvest();
     await setTable(this.#working);

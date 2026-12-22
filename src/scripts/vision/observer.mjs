@@ -1,26 +1,18 @@
 /**
- * Observer resolution — DESIGN.md §5, §8.2 step 5.
+ * Observer resolution: whose point of view the field is computed for. DESIGN.md §5, §8.2 step 5.
  *
- * Whose field is being computed. Everything before this point answers the god's-eye question; this
- * decides which creature's point of view the answer is for — the premise the module rests on
- * (§2.2).
+ * Zero active vision sources already means god's eye to `CanvasVisibility` (`visibility.mjs:497`,
+ * `:738`), so the §5.1 table is one override of `Token#_isVisionSource()`, evaluated client-side.
+ * PF1's version (`pf1/module/canvas/token.mjs:43-64`) already covers:
  *
- * It reduces to one method. `CanvasVisibility` already treats zero active vision sources as god's
- * eye (`visibility.mjs:497`, `:738`), so the entire §5.1 table is one override of
- * `Token#_isVisionSource()`: no mode flag, no branch in the model, no document writes, the method
- * being evaluated client-side during vision initialisation.
- *
- * PF1 replaces that method (`pf1/module/canvas/token.mjs:43-64`) and already satisfies four of the
- * six rows:
- *
- * | User | Selection | Wanted | PF1 today |
+ * | User | Selection | Wanted | PF1 |
  * | --- | --- | --- | --- |
- * | GM | none | god's eye | ✓ `if (isGM) return false` → zero sources |
- * | GM | token | that token | ✓ `if (this.controlled) return true` |
- * | Player | none | union of owned/observed | ✓ via `guaranteedVision` |
- * | Player | token | that token only | ✗ vision sharing defeats it |
+ * | GM | none | god's eye | yes: `if (isGM) return false` |
+ * | GM | token | that token | yes: `if (this.controlled) return true` |
+ * | Player | none | union of owned/observed | yes: `guaranteedVision` |
+ * | Player | token | that token only | no: vision sharing defeats it |
  *
- * So there are exactly two jobs here, neither a reimplementation.
+ * This adds the GM observer toggle and fixes the last row.
  */
 
 import { MODULE_ID, setSettingVisibility } from "../constants.mjs";
@@ -73,16 +65,8 @@ export function multiSelectGodsEye() {
 }
 
 /**
- * Does a GM's selected token become the observer?
- *
- * @remarks
- * Client-scoped: a question about what one GM is currently looking at, not about how the world
- * behaves. Two GMs should be able to disagree, and neither should write to the scene to change
- * their own view.
- *
- * Defaults on, matching PF1's existing behaviour — selecting a token shows its view. Off keeps
- * god's eye while a token is selected, which suits moving tokens around rather than adjudicating
- * what one can see.
+ * Does a GM's selected token become the observer? Client-scoped, so two GMs can differ without
+ * writing to the scene. Defaults on, as PF1 behaves.
  */
 export function isGmObserverMode() {
   try {
@@ -92,7 +76,7 @@ export function isGmObserverMode() {
   }
 }
 
-/** Flip the toggle and re-resolve vision. No document writes — see {@link refreshVision}. */
+/** Flip the toggle and re-resolve vision. No document writes; see {@link refreshVision}. */
 export async function toggleGmObserverMode() {
   const next = !isGmObserverMode();
   await game.settings.set(MODULE_ID, SETTING_GM_OBSERVER, next);
@@ -100,22 +84,10 @@ export async function toggleGmObserverMode() {
 }
 
 /**
- * Re-run vision resolution.
- *
- * @remarks
- * `initializeVision` is not enough, which is why the toggle did nothing (found 2026-08-22).
- * `CanvasVisibility#initializeSources()` re-initialises the vision sources that already exist
- * (`groups/visibility.mjs:173-177`) but never re-decides membership. That decision lives in
- * `Token#initializeVisionSource()`, called from the control and release paths only, so flipping a
- * setting `_isVisionSource()` reads changed a value nothing asked again.
- *
- * The loop is core's own idiom (`placeables/token.mjs:4160`): `!token.vision` agreeing with
- * `token._isVisionSource()` means the token's current state contradicts what it should be, so only
- * those rebuild.
- *
- * Still no document writes. `_isVisionSource()` is evaluated client-side, so switching observers
- * costs a local recompute — no scene round-trip, and none of the screen-flash that flipping
- * `tokenVision` needs a blackout tile to hide.
+ * Re-run vision resolution. `initializeVision` alone does not re-decide membership
+ * (`groups/visibility.mjs:173-177`); that lives in `Token#initializeVisionSource()`. Rebuild only
+ * tokens whose state contradicts `_isVisionSource()`, core's own idiom (`placeables/token.mjs:4160`).
+ * Client-side only: no scene round-trip.
  */
 export function refreshVision() {
   if (!canvas?.ready) return;
@@ -131,13 +103,8 @@ export function registerSettings() {
   game.settings.register(MODULE_ID, SETTING_GM_OBSERVER, {
     name: "PF1LIGHTING.Setting.gmObserverMode.Name",
     hint: "PF1LIGHTING.Setting.gmObserverMode.Hint",
-    // Client-scoped and GM-only, which Foundry has no single answer for. The value must be
-    // per-client — two GMs must be able to disagree, and §5.1's point is that changing one's own
-    // view never writes to the scene — but a player has no use for it: the keybinding is
-    // `restricted` and the scene-control toggle returns early for non-GMs, leaving the settings row
-    // as the one leak (2026-08-26).
-    //
-    // Registered visible and hidden at `ready`, `game.user` not existing yet here.
+    // Client-scoped but GM-only: registered visible, hidden from players at `ready`, when
+    // `game.user` exists.
     scope: "client",
     config: true,
     type: Boolean,
@@ -161,14 +128,7 @@ export function registerSettings() {
   });
 }
 
-/**
- * Hide the row from players.
- *
- * @remarks
- * `ready`, not `init`: `game.user` is assigned during `Game#setupGame`, well after settings are
- * registered. Nothing else about the setting changes — a non-GM's stored value stays whatever it
- * was and `isGmObserverMode` already returns early for them.
- */
+/** Hide the rows from players, at `ready`: `game.user` is assigned in `Game#setupGame`. */
 export function registerHooks() {
   Hooks.once("ready", () => {
     setSettingVisibility(SETTING_GM_OBSERVER, game.user?.isGM === true);
@@ -193,12 +153,8 @@ export function registerKeybindings() {
 }
 
 /**
- * Add the toggle to the token controls.
- *
- * @remarks
- * v13 passes `controls` as a Record keyed by control name, not an array
- * (`applications/ui/scene-controls.mjs:326-336`). The v12 `controls.find(c => ...)` idiom silently
- * does nothing here rather than erroring.
+ * Add the toggle to the token controls. `controls` is a Record keyed by name, not an array
+ * (`applications/ui/scene-controls.mjs:326-336`).
  */
 export function registerSceneControls() {
   Hooks.on("getSceneControlButtons", (controls) => {
@@ -209,13 +165,13 @@ export function registerSceneControls() {
     tokens.tools.pf1LightingObserver = {
       name: "pf1LightingObserver",
       order: 90,
-      // A key rather than a string: `scene-controls-tools.hbs:5` renders it through `{{localize}}`.
+      // A key: `scene-controls-tools.hbs:5` localizes it.
       title: "PF1LIGHTING.Control.ObserverView",
       icon: "fa-solid fa-eye",
       toggle: true,
       active: isGmObserverMode(),
       onChange: (_event, active) => {
-        // The setting's own onChange calls refreshVision, which rebuilds membership.
+        // The setting's onChange calls refreshVision.
         game.settings.set(MODULE_ID, SETTING_GM_OBSERVER, active);
       },
     };
@@ -226,16 +182,6 @@ export function registerSceneControls() {
 /*  The override                                */
 /* -------------------------------------------- */
 
-/**
- * Mix over whatever `Token` class is installed.
- *
- * @remarks
- * Over PF1's override, not core's — its semantics differ and are mostly the wanted ones (see the
- * table at the top of this file). Subclassing the core class directly would discard
- * `guaranteedVision`, §5.1's player-side setting, already built and configurable.
- *
- * Applied at `setup`, alongside the other placeable-class mixins, and once.
- */
 /** §9.14: door icons test a few per frame while something moves, as idle tokens do. */
 function applyDoorMixin() {
   const Base = CONFIG.Canvas.doorControlClass;
@@ -247,6 +193,9 @@ function applyDoorMixin() {
   };
 }
 
+/**
+ * Mix over the installed `Token` class (PF1's), keeping its `guaranteedVision`. Once, at `setup`.
+ */
 export function applyMixin() {
   applyDoorMixin();
   const Base = CONFIG.Token.objectClass;
@@ -257,20 +206,12 @@ export function applyMixin() {
 
     /**
      * @override
-     * @remarks
-     * Two corrections to PF1's version, both narrowing rather than replacing.
+     * Two narrowing corrections to PF1's version:
      *
-     * 1. The GM toggle. With observer mode off, a GM's controlled tokens do not become vision
-     *    sources, leaving the count at zero so `CanvasVisibility` falls back to god's eye on its
-     *    own. Nothing else has to know the mode exists.
-     * 2. Vision sharing must not defeat selection-narrows. PF1 returns `true` for a shared-vision
-     *    token before reaching its "no other controlled token with sight" check
-     *    (`pf1/module/canvas/token.mjs:57` vs `:63`), so a player selecting one token still gets
-     *    the union of every vision-shared token in the party, and §5.1's invariant that selection
-     *    narrows to exactly that token does not hold for them.
-     *
-     * The narrowing test is the same expression PF1 uses on its last line, applied to the branch
-     * that skipped it. Harmless where redundant.
+     * 1. GM toggle: with observer mode off (or the multi-select rule), a GM's controlled tokens are
+     *    not sources, so the count stays zero and god's eye follows.
+     * 2. Vision sharing returns `true` before PF1's "no other controlled sighted token" check
+     *    (`pf1/module/canvas/token.mjs:57` vs `:63`); the same check is applied to that branch.
      */
     _isVisionSource() {
       if (game.user.isGM && this.controlled && (!isGmObserverMode() || excludedFromSelection(this))) return false;
@@ -326,12 +267,8 @@ export function applyMixin() {
 /* -------------------------------------------- */
 
 /**
- * Who is the field being computed for, and why?
- *
- * @remarks
- * Zero-vision-sources-means-god's-eye is an implicit contract that nothing states, and a single
- * token wrongly returning `true` turns the GM's whole view into that token's without an error.
- * This makes the count and each token's verdict explicit.
+ * Who is the field being computed for, and why? Reports the active source count (zero is god's
+ * eye) and each sighted token's verdict.
  */
 export function status() {
   const report = {
@@ -339,7 +276,7 @@ export function status() {
     gmObserverMode: isGmObserverMode(),
     controlled: canvas.tokens.controlled.map((t) => t.name),
     activeVisionSources: canvas.effects.visionSources.filter((s) => s.active).length,
-    // The whole table collapses to this: zero means god's eye.
+    // Zero means god's eye.
     resolvedMode:
       canvas.effects.visionSources.filter((s) => s.active).length === 0
         ? "god's eye"

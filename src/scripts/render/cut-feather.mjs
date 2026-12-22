@@ -5,17 +5,17 @@
  *
  * @remarks
  * The brightness field blurs across a darkness's edge, but the light's coloration is a mesh clipped
- * to its cell and stopped dead there, so a coloured light drew a hard rim along the darkness
- * (2026-12-19; invisible at colour intensity 0, which is how it was found). The light shaders fade by
+ * to its cell and stopped dead there, so a colored light drew a hard rim along the darkness. The
+ * light shaders fade by
  * `smoothstep(0, 1, vDepth)` (`FRAGMENT_BEGIN`, `base-lighting.mjs`), so a band of triangles with
- * depth 1 at the cut and 0 a feather further into the darkness fades the colour out as the blur fades
- * the light. The band is measured as the violet's fade is (`fadeRings`), turned round: full at the cut,
+ * depth 1 at the cut and 0 a feather further into the darkness fades the color out as the blur fades
+ * the light. The band is measured as the violet's fade is (`fadeRings`), turned around: full at the cut,
  * nothing a feather into the bite.
  *
  * Built from the **bite**: the ground the darkness took from this light, as the field computed it
  * (`field.compute`), never from the holes in the drawn shape. A hole is also what an ambient area or
  * a darkness the light overcomes leaves, and there another piece of the same light draws inside it,
- * so a band would add its colour a second time as a bright ring.
+ * so a band would add its color a second time as a bright ring.
  *
  * A bite's boundary is of two kinds. The *cut* is the darkness's edge, with the drawn light on the
  * far side: that is what fades. The rest is the light's own outline, its radius or a wall: nothing is
@@ -108,12 +108,7 @@ function cutRuns(cut) {
  * The fade bands for one light.
  *
  * @remarks
- * 2026-12-19, second form. The first pushed each cut edge a feather into the bite, and where a cut
- * met the light's outline it laid the band's end along the outline. Where the outline carried on
- * nearly straight from the cut (a darkness's wall shadow running on past the wall's end), that end
- * stayed on the cut's own line, and the band narrowed to nothing along the whole edge: the colour
- * stopped dead and the dark ground showed between it and the violet. Measured as a distance, the end
- * of a cut is no special case.
+ * Depth is measured as a distance, so the end of a cut is no special case.
  *
  * @param {{rings: PIXI.Polygon[], outline: PIXI.Polygon}|null} bite - What darkness took from the
  *   light, and the light's own swept shape
@@ -145,7 +140,7 @@ export function cutBands(bite, feather, blockers = [], start = 1) {
       return 1 - (1 - depth) * Math.min(1, near / reach);
     }
     : null;
-  // Faded inside the bite from its cut, then turned round: the light's colour full at the cut and
+  // Faded inside the bite from its cut, then turned around: the light's color full at the cut and
   // gone a feather in.
   return fadeOutward(bite.rings, cut, blockers, feather, start, ease);
 }
@@ -155,10 +150,8 @@ export function cutBands(bite, feather, blockers = [], start = 1) {
  * segments and neighbors given, where it stays solid.
  *
  * @remarks
- * For a deeper darkness's violet (2026-12-19). Its mesh is clipped to the region the darkness governs,
- * which cuts off the padded rim core fades it over, so it ended in a step on ground the field blur had
- * softened: a stencil laid on the map, on v13 as much as v14. It fades inward, so the spell never looks
- * wider than it is, and what shows through the fade is the region's own ground, already painted Dark.
+ * For a deeper darkness's violet, whose mesh is clipped to its region and so loses core's padded rim.
+ * It fades inward, so the spell never looks wider than it is, over the region's own Dark ground.
  *
  * Sharp at a wall, where the blur is too, and against another drawn piece, where the violet goes on.
  *
@@ -187,15 +180,13 @@ export function fadedRegion(polygon, { walls, neighbors, blockers = walls }, fea
 }
 
 /**
- * The fade bands past a light's wall shadows: its colour carried on into the shadow, from full at the
+ * The fade bands past a light's wall shadows: its color carried on into the shadow, from full at the
  * shadow's edge to nothing a feather out.
  *
  * @remarks
- * 2026-12-20. A light's colour now follows the ground's brightness (`clip.patchColoration`), which
- * the field blur fades across a shadow's edge, centred on it. The mesh only has to reach far enough
- * for that fade to show: solid up to the edge and on past it. The first form faded the mesh inward
- * from the edge, which with the brightness scaling on top put the colour's fade wholly inside the
- * light, so the shadow seemed to creep into it.
+ * A light's color follows the ground's brightness (`clip.patchColoration`), which the field blur
+ * fades across a shadow's edge, centered on it. The mesh only has to reach far enough for that fade
+ * to show: solid up to the edge and on past it.
  *
  * A shadow's edge is a ray from the light: an edge of the outer ring whose line runs through the
  * origin and does not lie along a wall. The band is everything within the feather of those edges and
@@ -222,11 +213,9 @@ export function shadowBands(ring, holes, { origin, walls, blockers }, feather) {
   });
   if (!rays.length) return empty;
 
-  // Square ends, then a disc round the end of the wall that casts each shadow (2026-12-20). The field
-  // blur's corner pass wraps the light round a wall's end, so the colour has to reach round it too:
-  // a strip with a square end stopped short there and showed as a line straight out from the end.
-  // Not a round end on the strip itself, which would also bulge past the light's rim at its far end.
-  // The lit side of the disc is cut away below with the rest of the lit shape.
+  // Square ends, then a disc around the end of the wall that casts each shadow: the blur's corner
+  // pass wraps the light around a wall's end, so the color must too. Not a round end on the strip,
+  // which would bulge past the light's rim. The disc's lit side is cut away below.
   const offset = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE * CLIPPER_SCALE);
   for (const { a, b } of rays) {
     offset.AddPath(
@@ -254,7 +243,7 @@ export function shadowBands(ring, holes, { origin, walls, blockers }, feather) {
   };
   // A point on a wall's back face can see along it to the wall's end, so that wall does not block
   // it. Without this every vertex the disc leaves on the back face read as looking through the wall,
-  // and the triangles between them and the shadow's edge faded the colour too early.
+  // and the triangles between them and the shadow's edge faded the color too early.
   return fadeOutward(region, fades, blockers, feather, 1, null, ON_WALL);
 }
 
@@ -272,7 +261,7 @@ function disc(center, radius) {
 
 /**
  * Bands inside a region, from full along the edges `fades` picks to nothing a feather in: a light's
- * colour carried on past its own edge. The region's middle, past the feather, is left out.
+ * color carried on past its own edge. The region's middle, past the feather, is left out.
  *
  * @param {PIXI.Polygon[]} region - Its rings, outer and holes, as Clipper gives them
  * @param {(a: object, b: object) => boolean} fades
@@ -359,17 +348,12 @@ function fadeRings(rings, fades, blockers, feather, { solid = true, ease = null,
   const d = solid ? Math.min(feather, area / Math.max(length, 1)) : feather;
   if (!(d > 0.5)) return null;
 
-  // Depth is the distance to the nearest fading edge, over the fade's length (2026-12-19). The first
-  // version pushed each edge in by a fixed amount, and where a fading edge met a wall at a shallow
-  // angle that band pinched to nothing and the fade showed as a line. Measured, a wall near a faded
-  // corner fades a little at its end, and no corner is a special case.
+  // Depth is the distance to the nearest fading edge, over the fade's length, so no corner is a
+  // special case.
   //
-  // Measured only to an edge the point can see past without a wall in the way. The ground under the
-  // mesh is blurred by a blur that stops at walls, so just behind a wall's end it stays as it was.
-  // Measured straight round the end, the mesh faded there anyway and that ground showed through it
-  // as a disc. A point that has to look through a wall is pushed away by how far it is from seeing
-  // past the wall's end, which is nothing on the line that just grazes it, so the two sides meet
-  // without a seam, the way the blur's own penumbra does.
+  // Measured only to an edge the point can see past, since the blur under the mesh stops at walls. A
+  // point that has to look through a wall is pushed away by how far it is from seeing past the wall's
+  // end, nothing on the grazing line, so the two sides meet without a seam, like the blur's penumbra.
   const depthAt = (x, y) => {
     let best = 1;
     const at = (floor, distance) => floor + (1 - floor) * Math.min(1, distance / d);

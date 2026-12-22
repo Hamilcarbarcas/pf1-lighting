@@ -1,30 +1,14 @@
 /**
- * Low-light vision must not enlarge darkness. DESIGN.md §4.4.
+ * Low-light vision, corrected. DESIGN.md §4.4.
  *
- * PF1 multiplies a light's `dim` and `bright` radii by the observer's low-light multiplier in
- * `LLVMixin.getRadius()` (`pf1/module/canvas/low-light-vision.mjs:66-114`), applied to the
- * placeable via `_getLightSourceData()` rather than to the source (`pf1/pf1.mjs:182-183`). A
- * darkness source is an AmbientLight with `negative: true` (§3.5) taking the same path, so it gets
- * doubled too. Confirmed live 2026-08-22.
- *
- * Ships ahead of the rest of §4.4 for instrumentation, not correctness — low-light vision is
- * unimplemented, so nothing depends on it yet. Every darkness on the scene is otherwise a
- * different size from its own document, making every geometry observation a measurement against a
- * scene that does not match its data. Same failure mode as native suppression path 3 (§4.1.1),
- * which cost several rounds of diagnosing a rules bug that was really a geometry one.
- *
- * Low-light vision should enlarge light and never darkness: the rules extend how far a creature
- * can use a light source and say nothing about how far a darkness spell reaches — a property of
- * the spell, not the eye.
- *
- * The same sentence has a second half, added 2026-09-05 (§4.4b): it can only *enlarge*. PF1 takes
- * the multiplier from the sheet unvalidated, so an actor with low-light enabled and a multiplier of
- * 0 zeroes every light on the scene — and, via the `Math.min` across controlled tokens, for everyone
- * standing with them. See {@link applyMixin}'s `getRadius`.
- *
- * §4.4c is the other half of the rule and the first thing here that is not a guard: ambient dim
- * light reads as normal light. See {@link isActive} for the client question it turns on, and
- * `model/registry.lowLightAmbient` for the rule itself.
+ * - §4.4a: PF1 multiplies light radii by the observer's low-light multiplier in `LLVMixin.getRadius()`
+ *   (`pf1/module/canvas/low-light-vision.mjs:66-114`, applied via `_getLightSourceData()`,
+ *   `pf1/pf1.mjs:182-183`). Darkness sources take the same path; low-light vision must not enlarge
+ *   them.
+ * - §4.4b: it can only enlarge. A multiplier below 1 is clamped.
+ * - §4.4c: ambient dim light reads as normal for low-light vision ({@link isActive},
+ *   `model/registry.lowLightAmbient`).
+ * - §4.4d/e: radii kept current with the selection, and no multiplier without an observer.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -55,8 +39,7 @@ export function registerSettings() {
       "darkness spell reaches. Fixes a PF1 bug, so it is on by default and independent of this " +
       "module's other features.",
     scope: "world",
-    // No control surface (2026-08-26): the switch was a development bisection aid.
-    // Functionality stays, reachable from the console — see `game.pf1Lighting.settings`.
+    // Hidden; console: `game.pf1Lighting.settings`.
     config: false,
     type: Boolean,
     default: true,
@@ -79,15 +62,13 @@ export function registerSettings() {
       "normal light. Ambient only: a torch's dim ring is left alone, PF1 having already doubled " +
       "its radius for the same creature.",
     scope: "world",
-    // No control surface, on the `guardNegativeLowLight` precedent (§10.6): a bisection aid rather
-    // than a GM decision. Reachable from the console — see `game.pf1Lighting.settings`.
+    // Hidden (§10.6); console: `game.pf1Lighting.settings`.
     config: false,
     type: Boolean,
     default: true,
     onChange: () => {
       invalidate();
-      // Kept in step with the repaint below, or the next `controlToken` compares against an answer
-      // this switch has already invalidated and decides there is nothing to do.
+      // Keep `painted` in step, or the next `controlToken` sees no change.
       painted = isActive();
       refresh();
     },
@@ -97,21 +78,13 @@ export function registerSettings() {
 }
 
 /* -------------------------------------------- */
-/*  §4.4c — is low-light vision in play here?   */
+/*  §4.4c: is low-light vision in play here?    */
 /* -------------------------------------------- */
 
 /**
- * The minimal shape PF1's `getRadius` reads off `this`.
- *
- * @remarks
- * `getRadius` (`low-light-vision.mjs:66-114`) touches exactly two things on the instance:
- * `this.document.getFlag("pf1", "disableLowLight")` and `this.object?.document`. Everything else it
- * consults is global — the two world settings, `canvas.tokens.placeables`, `game.user.isGM`. So a
- * stub with a `getFlag` and no `object` is enough to ask the question, and the answer is PF1's own.
- *
- * The guard this file mixes in front of it reads `document.config?.negative` /
- * `document.light?.negative`; both are absent here, so the stub is not mistaken for a darkness and
- * the call falls through to `super`.
+ * The minimal `this` PF1's `getRadius` needs: it reads only `document.getFlag("pf1",
+ * "disableLowLight")` and `object?.document` (`low-light-vision.mjs:66-114`). No `negative`, so the
+ * guard below passes it to `super`.
  */
 const PROBE_STUB = Object.freeze({ document: { getFlag: () => false } });
 
@@ -120,25 +93,10 @@ let activeMemo = null;
 let memoScheduled = false;
 
 /**
- * Ask PF1 whether its low-light multiplier is in play for this client.
- *
- * @remarks
- * A probe rather than a reimplementation, and that is the whole point. `getRadius`'s observer
- * selection is not one rule but four interlocking ones — GM or the `lowLightVisionMode` setting
- * requires *every* observed token to have low-light vision, a player on the default needs only one,
- * `systemVision` switches the feature off wholesale, and a token flagged `customVisionRules` opts
- * out (`low-light-vision.mjs:72-107`). Copying that here would put a second copy of it in the world,
- * and the two disagreeing is invisible: the map would double a torch's radius and not lift the
- * moonlight, or the reverse, with nothing on screen naming the cause.
- *
- * The field already depends on PF1's answer — `ramp.emissionOf` builds every emitter from
- * `source.data.bright`/`dim`, which the mixin has already scaled per client (§4.4a). So this is not
- * importing a per-client term into a god's-eye model; it is asking the same question the model's own
- * radii are already answers to.
- *
- * Throwing is treated as "no". If PF1 ever starts reading something else off the instance, the stub
- * fails loudly here rather than quietly returning a wrong `true`, and the fallback is the behaviour
- * that existed before this section.
+ * Ask PF1 whether its low-light multiplier is in play for this client, by calling its own
+ * `getRadius` on a stub. Its observer selection is four interlocking rules
+ * (`low-light-vision.mjs:72-107`); a copy here could disagree invisibly. The model's radii are
+ * already PF1's per-client answers (§4.4a). Throwing counts as "no".
  *
  * @returns {boolean}
  */
@@ -146,9 +104,7 @@ function probe() {
   const getRadius = CONFIG.AmbientLight?.objectClass?.prototype?.getRadius;
   if (typeof getRadius !== "function") return false;
   try {
-    // Unit radii in, so the result *is* the multiplier. Both, because PF1 carries two independent
-    // ones and this asks about the faculty rather than about a distance — an actor with a bright
-    // multiplier and no dim one still has low-light vision.
+    // Unit radii in, so the result is the multiplier. Either one above 1 counts.
     const { dim, bright } = getRadius.call(PROBE_STUB, 1, 1) ?? {};
     return Math.max(Number(dim) || 0, Number(bright) || 0) > 1;
   } catch {
@@ -157,13 +113,8 @@ function probe() {
 }
 
 /**
- * Is low-light vision in play for this client? DESIGN.md §4.4c.
- *
- * @remarks
- * Memoised for one animation frame, the rule `vision/perception.mjs` uses and correct for the same
- * reason: nothing the probe reads can change within a frame, so a stale entry cannot outlive the
- * frame that made it. `probe` walks `canvas.tokens.placeables`, so this is not free enough to call
- * per test point — `evaluate()` asks it only after the cheaper tests have passed.
+ * Is low-light vision in play for this client? DESIGN.md §4.4c. Memoized for one animation frame;
+ * `probe` walks every token, so `evaluate()` asks only after cheaper tests pass.
  */
 export function isActive() {
   if (!flag(SETTING_LLV_AMBIENT, true)) return false;
@@ -192,18 +143,9 @@ function refresh() {
 }
 
 /**
- * Is anyone looking? DESIGN.md §4.4e.
- *
- * @remarks
- * Low-light vision is a property of an eye, and with no observer there is no eye. PF1's `getRadius`
- * asks only which tokens are selected, so a selected low-light token doubled every light on a scene
- * with token vision off, and on a GM's god's-eye view with observer mode off (§5.1) — both of which
- * show the scene for no one.
- *
- * `isGmObserverMode`, not the settings cache: the toggle's `onChange` runs before
- * `clientSettingChanged` invalidates the cache (`client-settings.mjs:320-321`), so a cached read
- * during {@link resync} answers with the value being replaced. A client read is a storage lookup,
- * not the world-settings scan the cache exists for.
+ * Is anyone looking? DESIGN.md §4.4e. No observer, no eye: no multiplier with token vision off or a
+ * GM in god's eye. Reads `isGmObserverMode` directly: the toggle's `onChange` runs before the
+ * settings cache is invalidated (`client-settings.mjs:320-321`).
  */
 function hasObserver() {
   if (canvas?.scene?.tokenVision === false) return false;
@@ -214,12 +156,8 @@ function hasObserver() {
 }
 
 /**
- * Re-size every light for a change {@link hasObserver} turns on.
- *
- * @remarks
- * Neither change goes through `controlToken`, so nothing else re-asks `getRadius`: core's
- * `initializeLightSources` re-initializes each source from its cached data
- * (`canvas/groups/effects.mjs:172-175`), and the radii stay at the last observer's multiplier.
+ * Re-size every light for a change {@link hasObserver} turns on. Neither goes through
+ * `controlToken`, and core re-initializes sources from cached data (`canvas/groups/effects.mjs:172-175`).
  */
 export function resync() {
   if (!canvas?.ready) return;
@@ -256,15 +194,11 @@ function multiplierKey() {
 }
 
 /**
- * Skip PF1's re-init of every light when the low-light multiplier did not move. §9.14.
+ * Skip PF1's re-init of every light when the multiplier did not move. §9.14.
  *
- * PF1 requests it on every select and release, through its `pf1` global, and each one re-sweeps every
- * light on the scene.
- *
- * PF1 v12 also asks for `initializeLighting` on every `controlToken` (`canvas/low-light-vision.mjs:151-158`),
- * a second full re-sweep per selection that this gate never sees. Its listener has no name or id, so
- * it is found by its body and removed; the gated re-init above, and {@link patchVisibility}, already
- * re-size the lights whenever the multiplier moves.
+ * Also removes PF1 v12's anonymous `controlToken` listener requesting `initializeLighting`
+ * (`canvas/low-light-vision.mjs:151-158`), found by its body. The gated re-init and
+ * {@link patchVisibility} already re-size lights when the multiplier moves.
  */
 export function gatePf1Reinit() {
   const lowLight = globalThis.pf1?.canvas?.lowLightVision;
@@ -291,13 +225,9 @@ let pf1ControlListenerRemoved = false;
 let visibilityPatched = false;
 
 /**
- * Bring low-light light radii up to date before a visibility refresh. DESIGN.md §4.4d.
- *
- * @remarks
- * PF1 re-sizes lights for a selection change on a debounce (`TokenPF#_onControl`/`_onRelease`), while
- * the vision sources change at once. Deselecting a low-light token with vision sharing on handed the
- * whole shared party its doubled lights for that interval, and fog committed it. Only on a selection
- * change, and only when the multiplier moved, so the cost is one re-init PF1 was about to do anyway.
+ * Bring low-light radii up to date before a visibility refresh. DESIGN.md §4.4d. PF1 re-sizes on a
+ * debounce while vision sources change at once, so fog could commit a shared party's doubled
+ * lights. Only after a selection change, and only when the multiplier moved.
  */
 export function patchVisibility() {
   if (visibilityPatched) return;
@@ -326,7 +256,7 @@ export function patchVisibility() {
 export function registerHooks() {
   Hooks.on("controlToken", () => {
     selectionChanged = true;
-    // The §4.4c memo can predate the change within this frame, and the refresh repaints from it.
+    // The §4.4c memo may predate the change.
     invalidate();
   });
   Hooks.on("canvasReady", () => {
@@ -334,14 +264,8 @@ export function registerHooks() {
     appliedKey = multiplierKey();
   });
 
-  // Selection is half of PF1's rule, so controlling a token can change the answer with nothing else
-  // on the scene moving. PF1 answers the same event with `debouncedLightSourceReInit`, which
-  // reinitialises every light and so restales the field on its own — but only on a scene that *has*
-  // lights, and a moonlit field with none is exactly where this section does its work.
-  //
-  // Repaint only when the answer actually moved. `controlToken` fires on deselect as well as select
-  // and once per token in a marquee, and an unconditional perception update per token is the shape
-  // of cost §9.5 exists to avoid.
+  // Selection can change the §4.4c answer with nothing else moving, including on a scene with no
+  // lights for PF1's re-init to touch. Debounced, and repaints only when the answer moved.
   const settle = foundry.utils.debounce(() => {
     invalidate();
     const next = isActive();
@@ -362,23 +286,17 @@ export function registerHooks() {
   });
 }
 
-/**
- * Why the ambient is or is not being lifted. For the console.
- *
- * @remarks
- * The switch being on is not the same as it having anything to do, and on screen the two look
- * identical — the §10.6 lesson, reported once per feature that skipped it.
- */
+/** Why the ambient is or is not being lifted. For the console. */
 export function status() {
   const report = {
     enabled: flag(SETTING_LLV_AMBIENT, true),
-    // PF1's own answer, uncached, so a stale memo cannot be what is being reported.
+    // Uncached.
     active: probe(),
-    // §4.4e: false means token vision is off or a GM is in god's eye, and the multiplier is 1.
+    // §4.4e: false means no observer, so the multiplier is 1.
     hasObserver: hasObserver(),
-    // The three globals `getRadius` decides on, spelled out: a `false` here is the reason.
+    // The globals `getRadius` decides on.
     systemVision: globalThis.pf1?.settings?.vision ?? null,
-    // PF1 v12's per-selection re-init of every light; true means it was taken out. See `gatePf1Reinit`.
+    // See `gatePf1Reinit`.
     pf1ControlListenerRemoved,
     requiresSelection: (() => {
       try {
@@ -399,22 +317,13 @@ export function status() {
 /** Is this placeable's light configured as darkness? */
 function isNegative(placeable) {
   const doc = placeable?.document;
-  // AmbientLight keeps its light config on `config`, TokenDocument on `light`. The mixin applies
-  // to both object classes (`pf1/pf1.mjs:182-183`) and token light shares the schema, so mobile
-  // darkness reaches here too.
+  // AmbientLight uses `config`, TokenDocument `light`; tokens can carry darkness too.
   return (doc?.config?.negative ?? doc?.light?.negative) === true;
 }
 
 /**
- * Guard `getRadius` against negative lights.
- *
- * @remarks
- * Mixed above PF1's `LLVMixin` so this `getRadius` runs first and can decline to call theirs at
- * all. Overriding `_getLightSourceData` instead would mean duplicating their bookkeeping or
- * undoing a multiplication after the fact; `getRadius` is the public seam for exactly this.
- *
- * Applied at `setup` — after PF1's `init` installs the mixin, and once, so the class chain does
- * not grow a link per canvas draw.
+ * Guard `getRadius`, mixed above PF1's `LLVMixin` so it can decline to call PF1's. Once, at
+ * `setup`, after PF1 installs its mixin.
  */
 export function applyMixin() {
   const Base = CONFIG.AmbientLight.objectClass;
@@ -426,17 +335,9 @@ export function applyMixin() {
 
       /**
        * @override
-       * Low-light vision is sight, so a Sightless creature does not have it (§4.5.4).
-       *
-       * @remarks
-       * `TokenPF#actorVision` (`pf1/module/canvas/token.mjs:2-9`) is the only thing PF1's observer
-       * selection reads — `getRadius` filters on `actorVision.lowLight`
-       * (`low-light-vision.mjs:93`) — so denying it here removes the creature from the multiplier
-       * without touching the selection logic.
-       *
-       * Only meaningful on the token class; the `AmbientLight` half of this mixin has no `actor`
-       * and inherits nothing to override, so `super.actorVision` is undefined there and the guard
-       * never fires.
+       * Low-light vision is sight, so a Sightless creature lacks it (§4.5.4). `getRadius` selects
+       * observers by `actorVision.lowLight` (`low-light-vision.mjs:93`). Token class only; on
+       * `AmbientLight`, `super.actorVision` is undefined.
        */
       get actorVision() {
         const vision = super.actorVision;
@@ -447,24 +348,14 @@ export function applyMixin() {
       /** @override */
       getRadius(dim, bright) {
         if (isGuardEnabled() && isNegative(this)) return { dim, bright };
-        // §4.4e. Also answers the §4.4c probe, so the ambient lift goes off with the radii.
+        // §4.4e. Also answers the §4.4c probe.
         if (!hasObserver()) return { dim, bright };
 
         const result = super.getRadius(dim, bright);
 
-        // Low-light vision extends a light and can only extend it. A multiplier below 1 shrinks
-        // every light on the scene, and 0 extinguishes them all — which does not read as a bad
-        // number on one sheet, it reads as the selected creature having gone blind. Found
-        // 2026-09-05 on an actor whose `ll.multiplier` was 0/0 with low-light enabled: the map went
-        // black for that observer and the vision layer, which was working perfectly, took the
-        // blame.
-        //
-        // PF1 takes a `Math.min` across the controlled tokens (`low-light-vision.mjs:96-101`), so
-        // one actor carrying a 0 is enough to zero the scene for a whole party. Its own template
-        // default is 2 (`template.json:689`); anything under 1 is data, not intent.
-        //
-        // Not gated on `guardNegativeLowLight`, which names the darkness rule and not this one.
-        // A switch whose label describes one behaviour must not silently carry a second.
+        // §4.4b: only enlarge. PF1 takes a `Math.min` across controlled tokens
+        // (`low-light-vision.mjs:96-101`), so one actor's 0 would black out the scene for a party.
+        // PF1's default is 2 (`template.json:689`). Not gated on `guardNegativeLowLight`.
         return {
           dim: Math.max(result?.dim ?? 0, dim),
           bright: Math.max(result?.bright ?? 0, bright),
@@ -474,7 +365,7 @@ export function applyMixin() {
 
   CONFIG.AmbientLight.objectClass = guard(Base);
 
-  // Token light shares the schema, so a token can carry a darkness source too.
+  // Tokens can carry darkness too.
   const TokenBase = CONFIG.Token.objectClass;
   if (TokenBase && !TokenBase.pf1LightingNegativeGuard) {
     CONFIG.Token.objectClass = guard(TokenBase);

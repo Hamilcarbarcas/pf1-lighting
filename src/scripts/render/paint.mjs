@@ -1,49 +1,25 @@
 /**
  * What the darkness-level texture should say, for this observer. DESIGN.md §4.3, §7.0.
  *
- * `field()` answers how bright the ground is everywhere, god's eye, once per scene state. The right
- * decomposition for light sources and the wrong one for umbra, which is a property of the path
- * between an observer and a point (§4.3) and so has no god's-eye answer. This file is the seam: it
- * takes the field's cells, clamps them where the selected observer is looking through a darkness,
- * and hands the result to the painter.
+ * `field()` is god's eye; umbra is a property of the path between an observer and a point (§4.3).
+ * This file clamps the field's ground cells where the observer looks through a darkness or cannot
+ * see, and hands them to the painter.
  *
- * Not part of `renderer.rebuild()` because it runs on a different clock. The renderer is driven by
- * field staleness and ends by re-initialising every source whose clip changed — §9.5 measured source
- * construction as the dominant cost in the whole module. Umbra changes whenever an observer moves,
- * the most frequent event there is. Putting one behind the other would pay ~10 ms of source
- * construction per frame of a token drag to express something that costs a triangulation.
+ * Its own clock: the renderer rebuilds sources when the scene changes (source construction being
+ * the dominant cost, §9.5), and this repaints when the scene or the point of view changes. Nothing
+ * here constructs a source.
  *
- * So the two are split: sources rebuild when the scene changes, the texture repaints when either the
- * scene or the point of view changes. Nothing here constructs a source.
+ * Clamps are `MAX_COLOR` meshes composited over the finished picture ({@link clampRamps}): darkest
+ * wins, nothing between two points can make the far one brighter (§4.3). The older cut into the
+ * cells, {@link applyShadows}, sits behind `softClamps` (off by default).
  *
- * Overlap is the mechanism now — reversed 2026-08-27. This section used to say the opposite, and the
- * reasoning was sound for the blend mode it assumed: `invalidateDarknessLevelContainer` sorts the
- * container by darkness level descending (`illumination-effects.mjs:106-110`), so under the default
- * blend an umbra laid over the ambient would be erased by it. The shadow was therefore cut into each
- * cell instead, keeping the output a disjoint set.
- *
- * §7.0 step 6 retired that constraint. Foundry registers `MIN_COLOR` and `MAX_COLOR` into
- * `PIXI.BLEND_MODES` at startup (`board.mjs:721-722`), and this channel holds a darkness level, so
- * `MAX` is darkest wins per fragment — what a clamp means (§4.3): nothing between two points can
- * make the far one brighter. A clamp is composited over the finished picture by {@link clampRamps}
- * rather than cut into it, and wins wherever it lands.
- *
- * `applyShadows` is still here and is off (`softClamps`). Leaving both on was worse than either: the
- * cut produces a flat hard-edged cell at the clamp level, and `max(hard, soft ramp)` is the hard one
- * everywhere inside it, so the cut silently defeated the ramp that replaced it. Kept behind the
- * switch because it is the whole of §4.3.1 and the bisection is one setting away.
- *
- * Several observers: §5.3's rule is `max` over observers of the resolved brightness, so a point
- * shadowed for one creature and lit for another is lit. Exact and cheap here rather than an
- * approximation, because
+ * Several observers (§5.3) take `max` over observers, which is exact here:
  *
  * ```
  * { p : max_o clamp_o(p) <= C }  ==  ∩_o { p : clamp_o(p) <= C }
  * ```
  *
- * — the region clamped to `C` or darker is the intersection of the observers' own such regions, and
- * an observer with no umbra short-circuits the whole pass to no clamp anywhere, which is correct and
- * is the common case the moment anyone has see in darkness.
+ * An observer with no umbra lifts every clamp.
  */
 
 import { MODULE_ID, SETTING_RENDER } from "../constants.mjs";
@@ -83,15 +59,13 @@ let lastStats = null;
  * The field object the last completed pass painted from.
  *
  * @remarks
- * Separate from {@link signature}, which holds the field and every observer's `los` and so cannot
- * say which of them moved. This one answers only whether the ground's input changed, the question
- * the redundant half of the pass turns on.
+ * Whether the ground's input changed, which {@link signature} cannot say.
  *
  * @type {object|null}
  */
 let lastPaintedField = null;
 /**
- * Which branch {@link shadowRegions} took last — `"unseen"` for the two-op closed form,
+ * Which branch {@link shadowRegions} took last: `"unseen"` for the two-op closed form,
  * `"general"` for the per-observer fold. See {@link unseenOnly}.
  *
  * @type {"unseen"|"general"|null}
@@ -99,15 +73,13 @@ let lastPaintedField = null;
 let lastShadowPath = null;
 /** The cells handed to the painter last time, for `ui/cell-overlay.levels`. @type {object[]|null} */
 let lastCellList = null;
-/** The composited ramps from the same pass — lights, halos and clamps. @type {object[]} */
+/** The composited ramps from the same pass: lights, halos, and clamps. @type {object[]} */
 let lastRampList = [];
 
 /**
  * Announced after every repaint, so the debug overlay can follow without polling.
  *
- * A hook rather than an injected callback: `ui/cell-overlay.mjs` already imports this file, so a
- * callback would have to be wired the other way for one listener. Same reasoning as
- * `levels.TABLE_CHANGED_HOOK`.
+ * A hook, as `levels.TABLE_CHANGED_HOOK`: `ui/cell-overlay.mjs` imports this file.
  */
 export const PAINTED_HOOK = `${MODULE_ID}.painted`;
 let scheduled = false;
@@ -119,18 +91,16 @@ export const SETTING_SOFT_CLAMPS = "softClamps";
  * Are the umbra and vision clamps composited as ramps, or cut into the ground cells?
  *
  * @remarks
- * The two express the same regions and cannot both be applied: the cut is flat and hard-edged, and
- * `MAX_COLOR` over it can only agree with it. On is §6.4.3's picture; off is §4.3.1's original one,
- * the fallback if a clamp lands somewhere it should not.
+ * Not both: `MAX` over the hard cut is the cut. On is §6.4.3's picture; off is §4.3.1's.
  */
 export function softClamps() {
-  // Cached — read three times in one pass and once more per merged ground region.
+  // Cached.
   return flag(SETTING_SOFT_CLAMPS, true);
 }
 
 /** Is unseen ground drawn dark? See {@link unseenRegionFor}. */
 export function hideUnseen() {
-  // Cached — `unseenRegionFor` asks once per observer per pass.
+  // Cached.
   return flag(SETTING_HIDE_UNSEEN, true);
 }
 
@@ -144,7 +114,7 @@ export function registerSettings() {
       "the same texture this module writes its light levels into. Affects drawing only — what a " +
       "creature can see is unchanged.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -159,7 +129,7 @@ export function registerSettings() {
       "original behaviour, which is the one to compare against if a clamp lands somewhere it " +
       "should not.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -168,10 +138,7 @@ export function registerSettings() {
 }
 
 /**
- * Both switches, because painting needs both.
- *
- * The setting is read from `constants.mjs` rather than from `renderer.mjs`, which registers it: the
- * renderer imports this module, so importing it back would be a cycle.
+ * Both switches. The renderer's key comes from `constants.mjs`: `renderer.mjs` imports this file.
  */
 function active() {
   if (!ambientTakeover.isEnabled()) return false;
@@ -191,21 +158,10 @@ function observers() {
  * Cell kinds that say how bright the **ground** is, and therefore paint into the texture.
  *
  * @remarks
- * `clip`, `reduced` and `stack` are light and belong to sources. The rest are ground:
+ * `clip`, `reduced`, and `stack` are light (`render/light-ramps.mjs`, `renderer.mjs`). The ground:
  *
- *   - `ambient` — the scene's own tier, where no suppressor governs
- *   - `dark` — a suppressor's region, at the transformed ambient tier
- *
- * `stack` was here and deliberately is not any more (2026-08-23). A flat fill in the texture could
- * not sit next to a light: `SWITCH_COLOR` blends a light's two zones across 72% of its ratio at the
- * default attenuation (`base-lighting.mjs:312-318`), so a light is nearly all gradient and a plateau
- * butted against it reads as a hard step. Stack cells are drawn by cloning their own emitters at a
- * raised level, reproducing the same curve — see `renderer.mjs`.
- *
- * The cost of that move is the umbra clamp: an overlap is a light now, and a light in an umbra dims
- * without clamping (§7.0). Accepted deliberately (2026-08-23) because the torches that made the
- * overlap already behave that way — the clamped stack cell was the one thing in the region that did
- * not.
+ *   - `ambient`: the scene's own tier, where no suppressor governs
+ *   - `dark`: a suppressor's region, at the transformed ambient tier
  */
 const GROUND_KINDS = new Set(["ambient", "dark"]);
 
@@ -224,24 +180,11 @@ function baseCells() {
  * Everything this observer cannot see, as a clamp region. DESIGN.md §4.3.1.
  *
  * @remarks
- * 2026-08-27, and the right shape for a reason worth writing down. The model already owns "this
- * observer cannot perceive here, so clamp it" — that is the umbra — and a wall is the most basic
- * case of not perceiving. Treating the two the same makes every unseen part of a scene render
- * consistently instead of showing whatever the model happened to paint there.
+ * A wall is the most basic case of not perceiving, so unseen ground is clamped like an umbra. That
+ * also keeps the model's discs out of the texture where fog's partial `mix` would show them.
  *
- * It also resolves the leak three earlier patches missed. The darkness discs visible through fog
- * were `dark` regions in the darkness-level texture, not meshes — every darkness source on the scene
- * reports `parent: "none"`, `visible: false`, because §6.4.1's `darkeningStrength` withholds the
- * mesh for every tier but Supernatural Dark. §6.2.8 stopped fog reading that texture for its
- * replacement colour, which fixed the base; what remained came through the partial `mix` where the
- * vision mask is neither 0 nor 1. Clamping the ground itself removes the discs from the texture in
- * the first place, so there is nothing left to bleed through at any mask value — attacking the
- * source rather than each route out of it.
- *
- * Render-only, deliberately. This does not go through `umbra.clampAt`, so `perceivedTier` and every
- * mechanical consumer are untouched. §6.1 keeps model and picture agreeing by construction, and this
- * is a claim about drawing — a blindsighted creature perceives past a wall perfectly well, and a
- * model reporting Dark there would be wrong about the rules to fix something about pixels.
+ * Render-only: not through `umbra.clampAt`, so `perceivedTier` and mechanics are untouched (a
+ * blindsighted creature perceives past a wall).
  *
  * @returns {{clamp: number, polygons: PIXI.Polygon[]}|null}
  */
@@ -266,35 +209,13 @@ function unseenRegionFor(source) {
  * The unseen-ground clamp for every observer at once, in two Clipper ops. DESIGN.md §9.10.
  *
  * @remarks
- * The whole pass collapses when nothing casts umbra, which is every scene with no magical darkness
- * on it — the common case, and the one this module spends most of its life in.
- *
- * With only `unseen` regions in play, {@link shadowRegions}'s general form asks for
- *
- * ```
- * ∩ₒ (rect \ losₒ)
- * ```
- *
- * one observer at a time: a `difference` per observer to build each complement, a `union` per
- * observer to collect it, and an `intersection` to fold them together. Six observers is 6 + 6 + 5 =
- * 17 Clipper ops per repaint, and core re-initialises vision every animation frame, so a token drag
- * ran it hundreds of times. A Clipper trace of one drag (2026-08-28) attributed 5,440 of 7,316
- * `Clipper.Execute` calls to exactly these three lines, and every op allocates an `IntPoint` per
- * vertex, which feeds the Major GC behind the stalls.
- *
- * De Morgan does it in two:
+ * When nothing casts umbra, De Morgan:
  *
  * ```
  * ∩ₒ (rect \ losₒ)  ≡  rect \ (∪ₒ losₒ)
  * ```
  *
- * — one `union` over every observer's `los`, one `difference` from the scene rect. Exact rather than
- * an approximation, and it drops the polygon round trip too: the general path converts each
- * complement to `PIXI.Polygon` in {@link unseenRegionFor} and straight back to Clipper paths in the
- * union below, where this never leaves path space.
- *
- * Parity with the general path, case by case, because this returns early and a divergence would be
- * silent:
+ * one `union` and one `difference` instead of three ops per observer. Parity with the general path:
  *
  * | Case | General path | Here |
  * | --- | --- | --- |
@@ -302,8 +223,7 @@ function unseenRegionFor(source) {
  * | an observer with no `los` | same, `[]` | `[]` |
  * | an observer whose `los` covers the rect | its complement is empty → `[]` | `∪` covers the rect, so the difference is empty → `[]` |
  *
- * That third row is §5.3's rule and the reason the identity is the right one: a point one creature
- * can see is lit for everyone, so a single all-seeing observer clamps nothing anywhere.
+ * The third row is §5.3's rule: a point one creature sees is lit for everyone.
  *
  * @param {PointVisionSource[]} sources
  * @returns {{clamp: number, paths: object[][]}[]}
@@ -316,20 +236,17 @@ function unseenOnly(sources) {
 
   const seen = [];
   for (const source of sources) {
-    // An observer with no line of sight sees nowhere, and the general path answers `[]` for it (its
-    // `unseenRegionFor` is null, so `perObserver` has an empty entry). Match that.
+    // As the general path: an observer with no `los` lifts the clamp.
     if (!source?.los) return [];
     const path = toClipperPath(source.los, CLIPPER_SCALE);
     if (path.length < 3) return [];
-    // §4.3.2: an observer whose withheld regions cover all of its `los` adds nothing to the union,
-    // the same answer the general path gives for it.
+    // §4.3.2: withheld regions are carved from what it sees.
     seen.push(...seenPaths(source, path));
   }
   if (!seen.length) return [];
 
   const rectPath = [toClipperPath(rect.toPolygon(), CLIPPER_SCALE)];
-  // One observer's paths are a single `los` or one Clipper result, already free of overlaps: the
-  // union only re-derives them (DESIGN.md §9.12).
+  // One observer's paths are already overlap-free (§9.12).
   const paths = difference(rectPath, sources.length === 1 ? seen : union(seen));
   return paths.length ? [{ clamp: TIER.DARK, paths }] : [];
 }
@@ -338,16 +255,8 @@ function unseenOnly(sources) {
  * Is this point outside every observer's line of sight, and so drawn dark?
  *
  * @remarks
- * The point-query form of {@link unseenOnly}, for the readout. §4.3.1's clamp is render-only and
- * deliberately never reaches `perceivedTier` — see {@link unseenRegionFor} — so the readout, which is
- * a view rather than a rules query, had no term for it and went on calling a walled-off room Bright
- * while the picture correctly had it dark (reported 2026-08-30). Exactly the failure §4.3's own
- * god's-eye bug was, one clamp later: the chip has to carry every term the picture carries.
- *
- * Exported from here rather than reimplemented in `ui/readout.mjs` so the two cannot drift — §6.1,
- * and the reason the readout does not simply test `los` itself. Three behaviours have to match and
- * none of them is obvious from outside: the `hideUnseen` gate, god's eye clamping nothing (§5.4), and
- * an observer with no `los` disabling the clamp everywhere rather than only for itself.
+ * The point-query form of {@link unseenOnly}, for the readout, which must carry every term the
+ * picture carries. Shared, so the `hideUnseen` gate, god's eye (§5.4), and the no-`los` rule match.
  *
  * A roof point (`surface`) skips withheld regions: those are ground, and a roof above them is not
  * hidden by what hides the ground beneath it.
@@ -360,12 +269,11 @@ export function unseenAt(point, { surface = false } = {}) {
   if (!hideUnseen()) return false;
 
   const sources = observers();
-  // God's eye. No observer, no fog, nothing to hide — §5.4.
+  // God's eye (§5.4).
   if (!sources.length) return false;
 
   for (const source of sources) {
-    // Parity with `unseenOnly`, which answers `[]` — no clamp anywhere — for a source with no line
-    // of sight, rather than treating it as an observer who sees nothing.
+    // As `unseenOnly`: no `los` lifts the clamp.
     if (!source.los) return false;
     // §5.3: seen by one observer is seen. The first hit ends it. §4.3.2: not where withheld.
     // §4.3.3: revealed regions within light range count as seen, as in seenPaths, and withheld
@@ -378,15 +286,6 @@ export function unseenAt(point, { surface = false } = {}) {
   return true;
 }
 
-/**
- * What an observer reveals of the ground, as Clipper paths: its `los` minus every region withheld
- * from all layers (§4.3.2). Just `[losPath]` when nothing is withheld, the common case, so a scene
- * with no provider output pays no extra Clipper op.
- *
- * @param {PointVisionSource} source
- * @param {object[]} losPath  `source.los` as a Clipper path
- * @returns {object[][]}
- */
 /** Within an observer's light-perception range; unbounded counts as within, none as never. */
 function withinLightRange(source, point) {
   const r = source.lightRadius;
@@ -395,6 +294,14 @@ function withinLightRange(source, point) {
   return Math.hypot(point.x - source.origin.x, point.y - source.origin.y) <= r;
 }
 
+/**
+ * What an observer reveals of the ground, as Clipper paths: its `los` minus every region withheld
+ * from all layers (§4.3.2). Just `[losPath]` when nothing is withheld.
+ *
+ * @param {PointVisionSource} source
+ * @param {object[]} losPath  `source.los` as a Clipper path
+ * @returns {object[][]}
+ */
 function seenPaths(source, losPath) {
   // Wound positive, as Clipper writes every ring it returns: under non-zero fill a negative `los`
   // unioned with a positive reveal, or with another observer's output, cancels where they overlap.
@@ -403,7 +310,7 @@ function seenPaths(source, losPath) {
   const collected = withheld.collect(source);
   const unseen = obstructedLightShows() ? collected.unseen : collected.every;
   // §4.3.3: regions revealed on every layer are seen too, within the observer's light range.
-  // Withheld regions carve only the `los` half (decided 2026-10-08; see umbra-mask's queueReveals).
+  // Withheld regions carve only the `los` half (see umbra-mask's queueReveals).
   const shown = (source.lightRadius > 0) ? revealed.collect(source).every : [];
   const fromLos = unseen.length ? difference([losPath], unseen) : [losPath];
   if (!shown.length) return fromLos;
@@ -415,21 +322,19 @@ function seenPaths(source, losPath) {
  * Cumulative shadow regions, darkest tier first.
  *
  * @returns {{clamp: number, paths: object[][]}[]} Each entry is everywhere clamped to this tier or
- *   darker — cumulative, not disjoint. {@link applyShadows} relies on that: it processes darkest
+ *   darker: cumulative, not disjoint. {@link applyShadows} relies on that: it processes darkest
  *   first and skips cells already at or below the clamp, so the cumulative regions produce disjoint
  *   output with no extra difference.
  */
 function shadowRegions() {
   const sources = observers();
-  // God's eye. No observer, no path, no umbra — §5.4.
+  // God's eye (§5.4).
   if (!sources.length) return [];
 
-  // Resolved once and reused below: `regionsFor` is cached, but calling it twice would make the fast
-  // path's guard and the general path's input two separate reads of the same thing.
+  // Resolved once, for the fast path's guard and the general path alike.
   const umbrae = sources.map((source) => umbra.regionsFor(source));
 
-  // Nothing casts umbra, so there is one clamp and it has a closed form. See {@link unseenOnly} — 17
-  // Clipper ops become 2 on the scenes that carry no magical darkness.
+  // Nothing casts umbra: the closed form ({@link unseenOnly}).
   if (umbrae.every((regions) => !regions.length)) {
     lastShadowPath = "unseen";
     return unseenOnly(sources);
@@ -441,8 +346,7 @@ function shadowRegions() {
     const unseen = unseenRegionFor(source);
     return unseen ? [...regions, unseen] : regions;
   });
-  // One observer that shadows nothing means `max` over observers clamps nothing, anywhere. Also the
-  // state when `umbraPerception` is off, which is why no separate check is needed.
+  // One observer that shadows nothing lifts every clamp (also `umbraPerception` off).
   if (perObserver.some((regions) => !regions.length)) return [];
 
   const tiers = new Set();
@@ -512,7 +416,7 @@ function clampsCached(shadows, collar) {
 /*  The split                                   */
 /* -------------------------------------------- */
 
-/** A cell's rings as Clipper paths — outer plus holes, which `pftNonZero` reads correctly. */
+/** A cell's rings as Clipper paths: outer plus holes, which `pftNonZero` reads correctly. */
 function cellPaths(cell) {
   const paths = [toClipperPath(cell.polygon, CLIPPER_SCALE)];
   for (const hole of cell.holes ?? []) {
@@ -526,12 +430,8 @@ function cellPaths(cell) {
  * Rebuild a cell over new geometry at a new tier.
  *
  * @remarks
- * `clamped` marks the piece the shadow took down, as against the piece that kept its own tier.
- * Nothing in the model reads it — a clamped cell and an ordinary one are both a polygon at a level —
- * but `render/gradient.mjs` does: a §3.4 spill band is drawn by a gradient mesh unless it was
- * clamped, in which case it is a constant again and is painted flat on top of the gradient. Stamping
- * it here lets that decision be made without re-deriving which cells came from a shadow further down
- * the pipeline.
+ * `clamped` marks the piece the shadow took down: a clamped spill band is painted flat over its
+ * gradient.
  *
  * @param {object[][]} paths
  * @param {object} template
@@ -563,9 +463,7 @@ function applyShadows(cells, shadows) {
   for (const { clamp, paths } of shadows) {
     const next = [];
     for (const cell of working) {
-      // The clamp only ever darkens (§4.3). A cell already at or below it is finished, and skipping
-      // it here keeps the common scene down to a single split: with a Dark clamp, every `dark` cell
-      // is already Dark or lower and only the ambient survives to be cut.
+      // The clamp only darkens (§4.3): a cell already at or below it is finished.
       if (cell.tier <= clamp) {
         next.push(cell);
         continue;
@@ -593,14 +491,13 @@ function applyShadows(cells, shadows) {
 }
 
 /* -------------------------------------------- */
-/*  Clamp meshes — §7.0 step 6                  */
+/*  Clamp meshes – §7.0 step 6                  */
 /* -------------------------------------------- */
 
 /**
  * Minkowski offset in scene pixels; negative erodes.
  *
- * `jtMiter` for the reason `render/halo.mjs` gives at length: a round join curves every corner and
- * its segment count falls as the offset shrinks, so a small erosion facets a circle.
+ * `jtMiter`, as `render/halo.mjs`.
  */
 function offsetPaths(paths, delta) {
   if (!paths.length || !delta) return paths;
@@ -615,30 +512,12 @@ function offsetPaths(paths, delta) {
  * The shadow regions as `MAX_COLOR` meshes, drawn after everything else.
  *
  * @remarks
- * Exists because §7.0 step 6 put light into the darkness-level texture, and that texture is
- * deliberately not vision-masked. A light source's illumination mesh is replaced in unseen area by
- * `VisualEffectsMaskingFilter`; a region written here is not, on purpose — it is what lets true
- * seeing and god's eye still read the map's real light levels (§7.0). Moving a torch's brightness
- * into it would have made the torch shine through walls, §4.3.1's bug arriving by a new route.
+ * The texture is not vision-masked (§7.0), so with light in it a torch would shine through walls
+ * without these (§4.3.1). Composited after the ground and the lights; the cumulative regions overlap
+ * darker inside brighter, which `MAX` resolves.
  *
- * `MAX` on the red channel is darkest wins per fragment, which is what a clamp means (§4.3): nothing
- * between two points can make the far one brighter. So the clamp is not cut into anything — it is
- * composited over the finished picture, after the ground and after the lights, and wins wherever it
- * lands.
- *
- * The cumulative regions {@link shadowRegions} returns overlap by construction, darker inside
- * brighter, and `MAX` resolves that correctly with no extra difference.
- *
- * {@link applyShadows} is deliberately still running. It cuts the same clamp into the ground cells,
- * so on ground this is redundant — `max(Dark, Dark)` — and the two agree by construction, reading
- * the same regions. Keeping both makes step 6 additive: §4.3.1 was hard won, and removing the cut in
- * the same change that introduced the composite would leave no way to tell which of them a
- * regression belonged to. The cut can come out once this is proven, and that is worth doing — it is
- * most of what a token drag costs.
- *
- * While an observer is moving the collar is skipped and only the hard core drawn: the erosion and
- * its differences were ~10 ms of every animation step (DESIGN.md §9.12). {@link settleAfterMotion}
- * repaints with the collar once movement stops.
+ * While an observer moves only the hard core is drawn (§9.12); {@link settleAfterMotion} restores
+ * the collar.
  *
  * @param {{clamp: number, paths: object[][]}[]} shadows
  * @param {{collar?: boolean}} [options]
@@ -656,25 +535,9 @@ function clampRamps(shadows, { collar: withCollar = true } = {}) {
     const levels = [];
     const indices = [];
 
-    // The clamp's own edge ramps too (§6.4.3). Eroding the region and painting the collar as a ramp
-    // from `level` down to 0 gives a soft vision boundary out of the same mechanism as every other
-    // transition: zero is the brightest value the channel holds, and `max(x, 0)` is `x`, so the
-    // outer end of the collar contributes nothing. The `MAX` mirror of the trick §7.0 step 6 plays
-    // with `MIN` for a light's rim.
-    //
-    // The outer boundary only, which is the whole of the 2026-08-27 halo fix. A negative Clipper
-    // offset shrinks the region, which grows every hole — so `offsetPaths(paths, -half)` put a
-    // collar around each hole as well, and the umbra's holes are the darkness sources that cast it.
-    // There the clamp faded to 0 over ground the observer cannot see, `MAX` let whatever was beneath
-    // show through, and a light out-reaching its own darkness came back as a bright ring at the
-    // darkness's rim — a gradient away from dark that the observer's perspective does not have, and
-    // the collar was inventing one.
-    //
-    // Not a judgement about holes in general: a hole here is a boundary the clamp shares with
-    // something at least as dark, so there is no step to soften. The hard edge that leaves is
-    // softened by §6.4.4's field blur along with every other boundary nobody enumerated, and that
-    // blur works on the composited field, so it cannot reveal a brighter value from beneath the way
-    // this collar could.
+    // The clamp's edge ramps (§6.4.3): a collar from `level` down to 0, which `max` ignores. The
+    // outer boundary only: a hole here borders something at least as dark (the darkness casting the
+    // umbra), and a collar there would reveal the brighter ground beneath as a ring.
     const rings = half > 0 ? fromClipperPaths(paths, CLIPPER_SCALE) : [];
     const { outers, holes } = half > 0 ? splitRings(rings) : { outers: [], holes: [] };
     const back = (polygons) => polygons.map((polygon) => toClipperPath(polygon, CLIPPER_SCALE));
@@ -709,12 +572,8 @@ function clampRamps(shadows, { collar: withCollar = true } = {}) {
       }
     };
 
-    // The interior is the clamp outright; the collar fades it out across the boundary. A collar
-    // vertex on the eroded core is the inner end of the ramp, everything else the outer. The core
-    // lies strictly inside the region (an erosion, less the holes both share), so the two boundaries
-    // never cross and every inner-end vertex is one of the core's own: a set lookup on its integer
-    // coordinates. It replaced a `containsPoint` per collar vertex against every core ring, which was
-    // quadratic and ~12 ms a frame while a token moved (DESIGN.md §9.12).
+    // The interior is the clamp outright. A collar vertex on the eroded core is the ramp's inner end,
+    // found by a set lookup on its integer coordinates (§9.12).
     emit(core.length ? core : paths, () => level);
     if (collar.length) {
       const inner = new Set();
@@ -735,10 +594,7 @@ function clampRamps(shadows, { collar: withCollar = true } = {}) {
       levels: new Float32Array(levels),
       indices: new Uint32Array(indices),
       bounds: canvas.dimensions.sceneRect.clone(),
-      // No outline, so `getDarknessLevel` never answers from a clamp. It covers most of the map when
-      // an observer is in a corridor, and a point query there should report what the ground is, not
-      // what this observer can see of it — the same argument the seam backstop makes for staying out
-      // of that query.
+      // No outline: `getDarknessLevel` reports the ground, not this observer's view of it.
       outline: [],
       triangles: indices.length / 3,
     });
@@ -755,19 +611,11 @@ function clampRamps(shadows, { collar: withCollar = true } = {}) {
  * Everything the painted result depends on, as references.
  *
  * @remarks
- * The same identity trick the umbra cache and `field.currentSignature` use, for the same reason: both
- * dependencies announce a change by becoming a different object. `field.get()` returns the same
- * object until the scene changes, and `source.los` is replaced by `_createShapes` rather than
- * mutated, so an observer stepping one pixel invalidates the pass and nobody else's movement does.
- *
- * That is what makes this safe to hang off `refreshToken`, which fires far above frame rate.
+ * By identity, like `field.currentSignature`: both the field and each `los` are replaced on change.
  */
 function currentSignature() {
-  // The withheld and revealed generations: a provider's output can change without any `los` being
-  // replaced. The lights' re-initialisation count: the light ramps read each source's live state,
-  // which a re-initialisation resets even when the field (geometry and data) is unchanged. Before
-  // §9.12 every re-init also recomputed the field, which carried this; since the field keeps itself
-  // across identical re-inits, a GM deselect left the ramps of the selection's last pass on the map.
+  // Providers' generations, which change without `los`; and the lights' re-initialization count,
+  // since the ramps read live source state the field keeps across identical re-inits (§9.12).
   const parts = [field.get(), withheld.currentGeneration(), revealed.currentGeneration(), lightsVersion()];
   for (const source of observers()) parts.push(source.los);
   return parts;
@@ -815,11 +663,8 @@ export function repaint({ force = false } = {}) {
   signature = next;
   note(force ? "repaint (forced)" : "repaint", false, next[0]);
 
-  // Which half of this pass was wasted. The signature above is `[field, ...los]`, and an observer
-  // walking replaces its own `los` every time vision re-initialises, so the pass reruns with the
-  // field object identical. `shadowRegions` and `clampRamps` genuinely depend on the point of view;
-  // the ground paint, the light ramps and the halos do not. Recording it turns "repaint is 7 ms"
-  // into "6 ms of that had nothing to recompute".
+  // Whether the field half of this pass recomputed an unchanged answer; only shadows and clamps
+  // depend on the point of view.
   const currentField = field.get();
   const fieldStable = currentField === lastPaintedField;
   lastPaintedField = currentField;
@@ -830,53 +675,30 @@ export function repaint({ force = false } = {}) {
   const shadows = shadowsCached();
   const tShadows = performance.now();
 
-  // The cut is off, and leaving it on was actively wrong (2026-08-27: hard edges on wall shadows and
-  // around a spill).
-  //
-  // §7.0 step 6 kept `applyShadows` running beside the new `MAX_COLOR` clamp meshes as
-  // belt-and-braces, on the grounds that §4.3.1 was hard won and the two agree by construction. They
-  // do agree, and that is the problem: the cut produces a flat cell at the clamp level with a hard
-  // boundary, and `max(hard Dark, soft ramp)` is the hard one everywhere inside it. So the cut
-  // silently defeated the ramp that replaced it, and every umbra and vision boundary on the map came
-  // back with exactly the edge §6.4.3 had just removed.
-  //
-  // Kept behind a switch rather than deleted, because it is still the whole of §4.3.1 and a
-  // bisection between a wrong clamp and a wrong ramp is one setting away.
+  // The cut only with `softClamps` off: `max(hard Dark, soft ramp)` is the hard one.
   const cut = shadows.length && !softClamps();
   const { cells, ops, split } = cut
     ? applyShadows(base, shadows)
     : { cells: base, ops: 0, split: 0 };
 
-  // §7.0 step 6 — the two passes that composite over the ground rather than being cut into it.
-  // Lights first (`MIN_COLOR`, brightest wins), then clamps (`MAX_COLOR`, darkest wins); the sort
-  // ladder in `render/darkness-shaders.mjs` is what puts them in that order.
+  // §7.0 step 6: lights (`MIN_COLOR`), then clamps (`MAX_COLOR`), ordered by the sort ladder.
   const tCut = performance.now();
   const lights = lightRamps.rampsFrom(currentField.cells, tierOf(currentField.stats?.ambientB ?? 0));
   const tLights = performance.now();
   const moving = observerMoving();
-  // No collar under the field blur (2026-12-19). The collar ramps entirely inside the umbra, so with
-  // the blur softening the same edge again the umbra read half a transition narrower than its true
-  // tangents once the token settled, the darkness bulging past it, and snapped wider each time the
-  // token moved and the collar was dropped. The blur alone is the soft edge the moving token showed.
+  // No collar under the field blur: the two would soften the same edge twice, narrowing the umbra.
   const collar = !moving && !fieldBlur.isEnabled();
   const clamps = softClamps() ? clampsCached(shadows, collar) : [];
   // Only the collar is restored on settling, so with none to restore there is nothing to wait for.
   if (moving && !fieldBlur.isEnabled()) settleAfterMotion();
   const tClamps = performance.now();
-  // §6.4.3 — the ground's own boundaries, as ramps rather than as a blur.
-  //
-  // From `base`, not from the shadow-cut `cells` (2026-08-27: gradient applied inconsistently and
-  // changing while lights are dragged). A cut introduces boundaries that are not brightness
-  // boundaries at all — the umbra and the edge of vision, moving every frame an observer does, and
-  // already carrying their own ramped mesh in `clampRamps`. Haloing them meant a second gradient on
-  // the same edge, rebuilt from different geometry each frame. The model's own boundaries do not
-  // move when a token walks.
+  // §6.4.3: the ground's own boundaries, from `base`, not the shadow-cut cells.
   const halos = halo.halosFrom(base);
-  // Cheap and idempotent: it compares one number and returns.
+  // Cheap and idempotent.
   fieldBlur.sync();
   const tHalos = performance.now();
 
-  // Before the painter, because the painter asks whether a gradient exists.
+  // Before the painter, which asks whether a gradient exists.
   const ramps = gradient.sync([...halos, ...lights, ...clamps]);
   const tGradient = performance.now();
   lastCellList = cells;
@@ -890,29 +712,24 @@ export function repaint({ force = false } = {}) {
   lastStats = {
     base: base.length,
     painted,
-    // §7.0 step 5/6. Every mesh that composites over the ground rather than partitioning it:
-    // spill falloffs, light contributions, and the clamps that put unseen ground back to Dark.
+    // §7.0 steps 5 and 6: the meshes composited over the ground.
     ramps,
     lights: lights.length,
     clamps: clamps.length,
     halos: halos.length,
     fieldBlur: fieldBlur.isEnabled(),
     shadows: shadows.length,
-    // `split: 0` is the normal state now, the cut being off and the clamps composited instead — see
-    // the note at `cut`. Only meaningful with `softClamps` turned off.
+    // Only meaningful with `softClamps` off.
     split,
     softClamps: softClamps(),
     // §9.12: false while an observer is mid-move, when only the clamps' hard cores are drawn, and
     // always under the field blur, which softens the clamp's edge itself.
     collar,
-    // §9.10. `"general"` on a scene with no magical darkness would mean the closed form is being
-    // skipped, which is the difference between 2 Clipper ops per repaint and 17.
+    // §9.10: `"general"` with no magical darkness means the closed form was skipped.
     shadowPath: lastShadowPath,
     ops,
     ms: +(performance.now() - t0).toFixed(2),
-    // `fieldStable: true` means every `ground`, `lights` and `halos` millisecond below was spent
-    // reproducing the previous answer. Only `shadows` and `clamps` are observer-dependent; see the
-    // note where `fieldStable` is computed.
+    // `true`: the `ground`, `lights`, and `halos` time below reproduced the previous answer.
     fieldStable,
     stage: {
       base: +(tBase - t0).toFixed(2),
@@ -934,19 +751,8 @@ export function repaint({ force = false } = {}) {
  * Why did a live shadow cut nothing?
  *
  * @remarks
- * `shadows > 0, split: 0` is the most misleading state this pass can be in: it looks identical to a
- * broken clamp and is almost always correct. Two ordinary reasons, needing opposite responses, so
- * the readout names which:
- *
- *   - nothing to darken — the umbra falls on ground with no cell under it. At scene darkness 1 there
- *     is no `ambient` cell at all (`ambientB` is 0, so `field()` emits none), and the texture is
- *     already at its clear colour there. Correct, and invisible: umbra painting needs a lit scene to
- *     show anything.
- *   - already dark enough — every cell the shadow lands on is at or below the clamp. A Dark umbra
- *     over `dark` cells is a no-op by definition (§4.3, the clamp only darkens).
- *
- * The third possibility, a clamp that should have bitten and did not, is what is left when neither
- * line fits.
+ * Names which: nothing to darken (no cell under the umbra), or already dark enough (every cell at or
+ * below the clamp). Neither fitting is a real fault.
  */
 function explainQuiet(base, shadows) {
   const darkest = Math.min(...shadows.map((s) => s.clamp));
@@ -956,7 +762,7 @@ function explainQuiet(base, shadows) {
   return `${above} cell(s) above the clamp were not cut — the shadow may not reach them`;
 }
 
-/** Sum of every light source's `updateId`: moves on any light's (re-)initialisation. */
+/** Sum of every light source's `updateId`: moves on any light's (re-)initialization. */
 function lightsVersion() {
   let sum = 0;
   for (const source of canvas?.effects?.lightSources?.values() ?? []) sum += source.updateId ?? 0;
@@ -1034,13 +840,8 @@ export function patchVisibility() {
 }
 
 export function registerHooks() {
-  // `initializeVisionSources` is the signal that an observer's `los` was rebuilt, the umbra half;
-  // the rest are the field half, matching the renderer's set for the same reasons (a light-bearing
-  // token moving does not fire `initializeLightSources`, and a scene ambience change fires none of
-  // them — see the `initializeCanvasEnvironment` note in `render/renderer.registerHooks`).
-  //
-  // A repaint is normally forced by the renderer's own rebuild, so this list is the path that
-  // matters when the renderer is switched off and the texture is painting on its own.
+  // `initializeVisionSources` for `los`; the rest match the renderer's set
+  // (`render/renderer.registerHooks`). Matters most with the renderer off.
   for (const hook of [
     "initializeVisionSources",
     "initializeLightSources",
@@ -1049,9 +850,7 @@ export function registerHooks() {
     "initializeCanvasEnvironment",
     // A placeable-level light re-init (PF1's low-light resize) fires only this. See the renderer's note.
     "lightingRefresh",
-    // The observer half of the same gap the renderer names: a deleted token cannot fire
-    // `refreshToken`, and losing the last vision source is precisely the change this pass exists to
-    // notice — `observers()` goes empty, the signature drops a term, and the clamp should lift.
+    // A deleted token cannot fire `refreshToken`; losing the last observer lifts the clamp.
     "deleteToken",
     "canvasReady",
   ]) {
@@ -1070,17 +869,14 @@ export function registerHooks() {
     lastPaintedField = null;
     shadowMemo = null;
     clampMemo = null;
-    // The container these live in belongs to the old canvas; this is about dropping the module's
-    // references, same as `renderer.mjs` does for the texture pool.
+    // Drop references to the old canvas's meshes.
     gradient.dispose();
     fieldBlur.dispose();
   });
 }
 
 /**
- * The ground regions the painter was last given — `ui/cell-overlay.levels`'s input.
- *
- * Post-clamp, which is the point: it is what was *drawn*, not what the field computed.
+ * The ground regions the painter was last given, post-clamp, for `ui/cell-overlay.levels`.
  */
 export function lastCells() {
   return lastCellList;
@@ -1097,7 +893,7 @@ export const lastRepaint = () => (lastCall ? { ...lastCall, now: Math.round(perf
 
 /**
  * The last 40 repaint requests and the events around them, for the console (`render.repaintLog()`).
- * `lights` sums every light source's `updateId`, so a re-initialisation shows as a change.
+ * `lights` sums every light source's `updateId`, so a re-initialization shows as a change.
  */
 const log = [];
 function note(event, skipped = null, fieldNow = null) {
@@ -1123,18 +919,14 @@ export function invalidate() {
  * Debug readout.
  *
  * @remarks
- * `shadows` above zero with `split` at zero is the interesting state and not a fault: the observer is
- * looking through a darkness, and every cell it falls on was already at or below the clamp. On an
- * unlit scene that is every cell, which is why umbra painting shows nothing there and a great deal
- * at noon.
+ * See {@link explainQuiet} for `shadows` with no `split`.
  */
 export function stats() {
   const report = {
     enabled: active(),
     observers: observers().length,
     umbraTiers: shadowTiers(),
-    // §4.3.1. `true` with `observers: 0` is a god's-eye view and correctly clamps nothing — there is
-    // no point of view to be unable to see from.
+    // §4.3.1. God's eye clamps nothing.
     hideUnseen: hideUnseen(),
     ...(repaint({ force: true }) ?? { note: "needs the renderer and 'Model global illumination'" }),
     texture: darknessTexture.status(),

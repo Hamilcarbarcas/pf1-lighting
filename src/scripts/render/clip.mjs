@@ -1,15 +1,15 @@
 /**
  * Clipping real light sources to their assigned cell. DESIGN.md §6.1, §6.2.4.
  *
- * Clip, don't replace: a torch inside a partially-overlapping darkness stays the torch — same
- * flicker, colour and falloff — with a bite taken out of it. A synthetic fill loses all of that.
+ * Clip, don't replace: a torch inside a partially-overlapping darkness stays the torch (same
+ * flicker, color, and falloff) with a bite taken out of it.
  *
  * The clip must never touch `shape`, which has three consumers and only one of them draws:
  *
  * | Consumer | Reads | Effect of clipping it |
  * | --- | --- | --- |
  * | `testPoint` | `base-effect-source.mjs:343-345` | the model forgets where its own lights reach |
- * | visibility mask | `groups/visibility.mjs:562` | holes in what tokens can see — black discs blocking darkvision |
+ * | visibility mask | `groups/visibility.mjs:562` | holes in what tokens can see: black discs blocking darkvision |
  * | `_updateGeometry` | `point-effect-source.mjs:173-189` | the wanted one |
  *
  * So the clipped polygon lives in `RENDER_SHAPE` and is swapped in only around `_updateGeometry`.
@@ -56,35 +56,14 @@ const NOTHING = new PIXI.Polygon([]);
  * Give the visibility mask the clipped shape too. DESIGN.md §6.2.4, §7.0.
  *
  * @remarks
- * The third consumer in this file's table. `CanvasVisibility#refreshVisibility` draws
- * `lightSource.shape` — the unclipped polygon — into `vision.light.sources`, `vision.light.mask`
- * and the light cache (`groups/visibility.mjs:542-562`), so a torch clipped away from a darkness
- * still marks its full raw circle as directly seen.
+ * `CanvasVisibility#refreshVisibility` draws `lightSource.shape` into the light mask and cache
+ * (`groups/visibility.mjs:542-562`), so a clipped torch would still reveal its full circle. The
+ * field is swapped for this one method only: `testPoint` never runs inside it, and darkvision still
+ * reveals from the vision-source loop (`visibility.mjs:571+`). A light the renderer put out
+ * ({@link HIDDEN}) reveals nothing.
  *
- * Before §7.0 that was invisible: global illumination covered the whole scene, so revealed and not
- * revealed looked identical on a lit map. Once ambient is cut out of a darkness the difference
- * becomes a bright crescent exactly where a light overlaps the darkness — an area the model calls
- * Dark, that no source paints, and that still renders lit (2026-08-23).
- *
- * Not the mistake §6.2.4 warns about. That warning is against clipping `shape` as a property, which
- * also narrows `testPoint` and the model's own view of each light. This swaps the field for the
- * duration of one method and puts it back, so:
- *
- *   - `testPoint` and the registry are untouched — they never run inside this call;
- *   - darkvision still reveals the region, coming from the vision-source loop further down the same
- *     method (`visibility.mjs:571+`), which reads a vision source's own polygon and not a light's.
- *
- * A hole in a light's mask contribution is the correct answer: inside a darkness that light
- * genuinely does not let anything be seen.
- *
- * A light the renderer has put out ({@link HIDDEN}) reveals nothing at all. Withholding its mesh
- * stopped it lighting the ground but left its full circle in the mask, so a torch inside a darkness
- * explored the ground it no longer lit (2026-10-07).
- *
- * Self-gating — only sources carrying a `RENDER_SHAPE` or `HIDDEN` are swapped, and only the renderer
- * ever sets either, so with the renderer off this is a loop over the light sources and nothing else.
- * A prototype patch rather than a class mixin, so it neither races the canvas group's construction
- * nor cares who else has touched `CanvasVisibility`.
+ * Only sources with `RENDER_SHAPE` or `HIDDEN` are swapped. A prototype patch, so it does not race
+ * the canvas group's construction.
  */
 export function patchVisibility() {
   if (visibilityPatched) return;
@@ -104,10 +83,8 @@ export function patchVisibility() {
       source.shape = render;
       if (!source[HIDDEN] && source[RENDER_HOLES]?.length) holed.set(render, source[RENDER_HOLES]);
     }
-    // Core draws each light with `drawShape(lightSource.shape)` (`groups/visibility.mjs:542-562`),
-    // which takes one ring. So for this call only, a holed shape is followed by its holes in PIXI's
-    // hole mode, which attaches them to the shape just drawn. Without it a light drawn with holes
-    // would still reveal the ground inside them: a darkness inside a torch, explored as if lit.
+    // `drawShape` takes one ring, so for this call a holed shape is followed by its holes in PIXI's
+    // hole mode, or a darkness inside a torch would be explored as if lit.
     const owner = holed.size ? drawShapeOwner() : null;
     const drawShape = owner?.drawShape;
     if (owner) {
@@ -125,9 +102,7 @@ export function patchVisibility() {
     try {
       return original.apply(this, args);
     } finally {
-      // Restored unconditionally: a throw inside core's method leaving every light on its clipped
-      // shape would break `testPoint` and the model with it — the failure §6.2.4 exists to prevent,
-      // arrived at from the other direction.
+      // Restored unconditionally, or a throw would leave `testPoint` on clipped shapes (§6.2.4).
       for (const [source, shape] of swapped) source.shape = shape;
       if (owner) owner.drawShape = drawShape;
     }
@@ -143,7 +118,7 @@ function drawShapeOwner() {
 
 /**
  * Mesh a light's ring with holes in it, as `PointEffectSourceMixin#_updateGeometry` meshes a ring
- * with none (`point-effect-source.mjs:173-189`) at zero edge offset, and fade its colour into the
+ * with none (`point-effect-source.mjs:173-189`) at zero edge offset, and fade its color into the
  * ground a darkness took from it.
  *
  * @remarks
@@ -175,8 +150,7 @@ function meshCut(source, ring, holes, bite) {
   const body = PIXI.utils.earcut(flat, holeIndices, 2);
   const solid = flat.length / 2;
 
-  // Half the transition width, the strength the field blur runs at (`texture-blur.sync`), so colour
-  // and light fade over the same distance.
+  // Half the transition width, the field blur's strength (`texture-blur.sync`).
   const bands = cutBands(bite, transitionWidth() / 2, bite ? sharpEdges(source.shape.getBounds()).blockers : []);
   for (const value of bands.points) flat.push(value);
 
@@ -221,9 +195,9 @@ function meshFaded(source, shape) {
 const fadeMemo = new WeakMap();
 
 /**
- * Mesh a light solid, with its colour carried on past the edges its brightness fades across: into its
+ * Mesh a light solid, with its color carried on past the edges its brightness fades across: into its
  * wall shadows (`cut-feather.shadowBands`) and into what a darkness took from it (`cutBands`). How
- * much of that colour shows is the ground's brightness, not the mesh (`patchColoration`); the mesh
+ * much of that color shows is the ground's brightness, not the mesh (`patchColoration`); the mesh
  * only has to reach as far as that fade.
  *
  * @param {object} source
@@ -350,11 +324,8 @@ function writeMesh(source, shape, mesh, extent) {
  * default.
  *
  * @remarks
- * Two levels, per §3.2.1: a light's inner zone provides a set level and its outer band raises the
- * prevailing one, so the two zones differ in tier. Foundry exposes exactly that —
- * `dimLevelCorrection` and `brightLevelCorrection` are separate uniforms
- * (`base-lighting.mjs:368-369`). Passing one value keeps both in step, which is what a flat fill
- * wants.
+ * Two levels (§3.2.1), as `dimLevelCorrection` and `brightLevelCorrection` (`base-lighting.mjs:368-369`).
+ * One value keeps both in step, for a flat fill.
  *
  * @param {object} source
  * @param {number|undefined} level - The inner zone's level
@@ -380,7 +351,7 @@ export function setLevel(source, level, bandLevel = level, tiers = undefined) {
 }
 
 /* -------------------------------------------- */
-/*  Absolute zone colours — §6.2.9              */
+/*  Absolute zone colors – §6.2.9               */
 /* -------------------------------------------- */
 
 export const SETTING_ABSOLUTE = "absoluteLightLevels";
@@ -389,13 +360,8 @@ export const SETTING_ABSOLUTE = "absoluteLightLevels";
  * Are a light's zones painted at a fixed brightness per tier?
  *
  * @remarks
- * Gated on the global-illumination takeover, not on the renderer. With the takeover off Foundry's
- * own darkness level drives the ground and the tier table describes nothing on screen, so pinning
- * lights to it would make them the one thing ignoring the scene. Same reasoning ties
- * `levels.applyLightWeights` to that setting.
- *
- * Read here rather than imported from `render/ambient.mjs`, which imports this file's neighbours;
- * `render/paint.mjs` reads the renderer's switch the same way.
+ * Gated on the global-illumination takeover: without it the tier table describes nothing on screen.
+ * Read by key, as `render/paint.mjs` reads the renderer's switch.
  */
 function absolute() {
   try {
@@ -417,7 +383,7 @@ export function registerSettings() {
       "Normal-lit ring reads brighter in a dim room than in a dark one, because the scene's global " +
       "illumination sets what it is measured against. Requires Model global illumination.",
     scope: "world",
-    // No control surface, matching the module's other corrections of core behaviour.
+    // Console only.
     config: false,
     type: Boolean,
     default: true,
@@ -428,13 +394,8 @@ export function registerSettings() {
 }
 
 /**
- * The colour a tier's ground is painted, as the baseline sampler computes it.
- *
- * @remarks
- * Deliberately the same formula: `baseline-illumination.mjs:21` is `mix(ambientDaylight,
- * ambientDarkness, level)` and `Color#mix(other, w)` is `a + (b - a) * w`. A light asking for Normal
- * lands on exactly the pixel value ground at Normal has, and the two cannot drift because there is
- * one expression of the ladder.
+ * The color a tier's ground is painted, by the baseline sampler's formula
+ * (`baseline-illumination.mjs:21`), so a light at Normal matches ground at Normal.
  *
  * @param {number} tier
  * @returns {object|null} A `Color`
@@ -448,47 +409,24 @@ function tierColor(tier) {
 }
 
 /**
- * Hand a source's shader the three zone colours outright, bypassing the relative computation.
+ * Hand a source's shader the three zone colors outright, bypassing the relative computation.
  *
  * @remarks
- * Core's own branch, not a patch. `COMPUTE_ILLUMINATION` already has an `else` taking
- * `colorBackground`, `colorDim` and `colorBright` as uniforms (`base-lighting.mjs:373-378`);
- * `computeIllumination = false` just selects it. That branch also skips `getCorrectedColor`, which
- * is why nothing here goes through `levelForTier` — the tier is the answer, and translating it into
- * one of Foundry's four levels first would put the relative step back.
- *
- * A per-source constant is exact rather than approximate, which is §6.1 paying off: every source is
- * clipped to a cell, a cell is a region of uniform treatment, so the ground tier under a source does
- * not vary across the part of it that draws. The relative path needs a per-fragment background
- * precisely because it has no such guarantee.
- *
- * A zone no brighter than the ground it falls on gets the ground's own colour, which is what
- * `levelForTier`'s `UNLIT` means on the other path: `FRAGMENT_END` mixes toward
- * `computedBackgroundColor`, so all three equal leaves the ground exactly as the texture painted it
- * — a torch at noon draws nothing.
+ * Core's own branch: `computeIllumination = false` selects the `else` taking the three colors as
+ * uniforms (`base-lighting.mjs:373-378`). Exact per source, since each is clipped to a cell of
+ * uniform ground (§6.1). A zone no brighter than its ground gets the ground's color.
  */
 function applyAbsoluteZones(shader, tiers) {
   const u = shader.uniforms;
 
-  // The illumination layer only, selected by capability rather than by name. All three layers —
-  // background, illumination, coloration — share `_updateCommonUniforms`, and the GLSL declares all
-  // three colours for each (`base-lighting.mjs:107-112`); but only the illumination shader seeds
-  // `colorDim`/`colorBright` in `defaultUniforms`, so on the other two they are `undefined` in JS
-  // and `Color#applyRGB` throws inside the ticker (2026-08-27).
-  //
-  // Testing for them is the right selection, not merely a safe one. Those two colours are read by
-  // exactly one thing, `TRANSITION` (`base-lighting.mjs:341`), which only the illumination shader's
-  // fragment program includes — the other two layers paint the map artwork and the light's tint,
-  // neither of which is part of §6.2.9's problem. The background layer computes
-  // `computedBackgroundColor` per fragment from the module's texture, which is already absolute.
+  // The illumination layer only, by capability: only it seeds `colorDim`/`colorBright`, and only
+  // its `TRANSITION` reads them (`base-lighting.mjs:341`).
   if (!u?.colorBright || !u?.colorDim || !u?.colorBackground) return;
 
   const base = tierColor(tiers.base);
   if (!base) return;
 
-  // `max`, because a light may not darken. The model already refuses to lower a level with a light
-  // source (§3.2.1); this is the render side of the same rule, and it reproduces `UNLIT` without a
-  // second code path.
+  // `max`: a light may not darken (§3.2.1).
   const inner = tierColor(Math.max(tiers.inner, tiers.base)) ?? base;
   const band = tierColor(Math.max(tiers.band, tiers.base)) ?? base;
 
@@ -496,23 +434,13 @@ function applyAbsoluteZones(shader, tiers) {
   base.applyRGB(u.colorBackground);
   inner.applyRGB(u.colorBright);
   band.applyRGB(u.colorDim);
-  // The else-branch takes `computedDarknessLevel` from this uniform. It reaches the `globalLight`
-  // discard — false for every source that gets here — and a darkness source's colour tint, which
-  // never gets here either. Set from the ground tier so it is at least the truth.
+  // The else-branch's `computedDarknessLevel`, set from the ground tier.
   u.darknessLevel = darknessTable()[tiers.base] ?? u.darknessLevel;
 }
 
 /**
- * Debug readout — what each light's zones resolved to, as luminance.
- *
- * @remarks
- * Written for the question §6.2.9 turns on, which cannot be answered by looking at the map: does the
- * same tier come out the same colour on two different grounds? The ladder is reported alongside, so
- * a zone can be read against it directly — a Normal ring should equal the `Normal` entry, and under
- * the relative path it will not.
- *
- * Rec. 709, matching `levels.deriveWeights`, so these numbers and the weights it solves are
- * comparable.
+ * Debug readout: what each light's zones resolved to, as Rec. 709 luminance, beside the ladder they
+ * should land on (§6.2.9).
  */
 export function zones() {
   const colors = canvas?.colors;
@@ -541,9 +469,7 @@ export function zones() {
         synthetic: isSynthetic(source),
         // What the model decided.
         tiers: tiers ? { ...tiers } : null,
-        // What the shader is running. `computeIllumination: true` here with `absolute: true` above
-        // is the failure this readout exists for: the uniforms were set and something re-uploaded
-        // them afterwards.
+        // `true` with `absolute: true`: something re-uploaded the uniforms.
         computeIllumination: u?.computeIllumination,
         inner: u ? +lum(u.colorBright).toFixed(3) : null,
         band: u ? +lum(u.colorDim).toFixed(3) : null,
@@ -557,21 +483,20 @@ export function zones() {
 }
 
 /* -------------------------------------------- */
-/*  Colour follows the light                     */
+/*  Color follows the light                      */
 /* -------------------------------------------- */
 
 /** The coloration uniform: the darkness level a light leaves at its dimmest, or -1 for none. */
 const COLOR_REF = "pf1ColorRef";
 
 /**
- * A light's zones for its colour to follow. Not `TIERS`: with lights painted into the texture
- * (`light-ramps`) the renderer clears `TIERS` so the illumination layer draws nothing
- * (`renderer.withheld`), and the colour still needs to know how lit the light leaves the ground.
+ * A light's zones for its color to follow. Not `TIERS`, which the renderer clears with lights in the
+ * texture (`renderer.withheld`).
  */
 const COLOR_TIERS = Symbol("pf1-lighting.colorTiers");
 
 /**
- * Give a source the zones its colour follows. See {@link patchColoration}.
+ * Give a source the zones its color follows. See {@link patchColoration}.
  *
  * @param {object} source
  * @param {{inner: number, band: number, base: number}|undefined} tiers
@@ -588,20 +513,13 @@ export function setColorTiers(source, tiers) {
 }
 
 /**
- * Scale every light's colour by how lit the ground under it is.
+ * Scale every light's color by how lit the ground under it is.
  *
  * @remarks
- * 2026-12-20. A light's colour is its own mesh, clipped to the light's shape, while its brightness is
- * the darkness-level texture, blurred across every edge but a wall. Each edge the two disagreed on
- * showed when colour intensity was up: a hard line along a shadow, a rim round a darkness, a lit gap
- * a few pixels wide coloured at full strength though the blur had left it all but dark. Fading the
- * mesh at each kind of edge (`render/cut-feather.mjs`) got the edges, not the gaps.
- *
- * The coloration shader already samples that texture per pixel (`computedDarknessLevel`,
- * `base-lighting.mjs` `COMPUTE_ILLUMINATION`; core sets `computeIllumination` for every light). Its
- * output is scaled by how much of the light's own brightness the ground there kept: 1 wherever the
- * ground is at least as lit as the light's dimmest zone leaves it, falling to 0 as the ground falls
- * to black. Colour then goes where the light goes, by construction, and as softly.
+ * A light's color is its own clipped mesh while its brightness is the blurred texture. The
+ * coloration shader already samples that texture (`computedDarknessLevel`), so its output is scaled
+ * by how much of the light's brightness the ground kept: 1 where the ground is at least as lit as
+ * the light's dimmest zone, falling to 0 at black. Color goes where the light goes.
  *
  * Patched on the base class's statics, which every animation's coloration shader builds its program
  * from (`SHADER_HEADER`, `FRAGMENT_END`), at `init`, before any program is compiled. A source with
@@ -681,8 +599,7 @@ export function setStrength(source, strength, animationOnly = false) {
 /**
  * Assign a clip polygon to a source. Pass `null` to clear it.
  *
- * Does not re-initialise the source — the caller is expected to be mid-rebuild and to refresh once
- * at the end rather than once per source.
+ * Does not re-initialize the source: the caller refreshes once at the end of its rebuild.
  *
  * @param {object} source
  * @param {PIXI.Polygon|null} polygon
@@ -691,16 +608,9 @@ export function setStrength(source, strength, animationOnly = false) {
  * @returns {boolean} Whether the assignment changed anything
  */
 export function assign(source, polygon, holes = null, bite = null) {
-  // Identity only, and deliberately not compared against `source.shape`. An earlier version
-  // filtered out a self-clip by testing `polygon !== source.shape`, which reads as a tidy
-  // optimisation and is a feedback loop: re-initialising a source reallocates `shape`, so the test's
-  // answer changes underneath a cached cell and the clip oscillates between the polygon and `null`,
-  // restaging the source every frame forever.
-  //
-  // Whether a cell is a real clip is a fact about how `field()` built it, so `field()` states it —
-  // `cell.clipped` — and the caller passes `null` when it is false.
-  //
-  // Holes by identity too: the field hands back the same array for an unchanged cell (§9.13's memo).
+  // Identity only, never against `source.shape`: re-initializing reallocates `shape`, so that test
+  // would oscillate the clip every frame. The caller passes `null` unless `cell.clipped`. Holes by
+  // identity too (§9.13's memo).
   const nextHoles = polygon && holes?.length ? holes : null;
   const nextBite = polygon ? bite : null;
   if (
@@ -730,8 +640,7 @@ export function setFade(source, neighbors) {
 /**
  * Stop a source drawing at all, without touching its data, geometry or activity.
  *
- * @see HIDDEN — the source stays in its collection so the model keeps seeing it, and
- * `testPoint` keeps answering; only the meshes are withheld.
+ * @see HIDDEN: the source stays in its collection, so the model and `testPoint` still see it.
  *
  * @param {object} source
  * @param {boolean} hidden
@@ -774,7 +683,7 @@ export function applyMixin() {
     const Patched = class extends Base {
       static pf1LightingClipPatched = true;
 
-      /** Darkness sources take one behaviour lights must not — see `_initialize`. */
+      /** Darkness sources take one behavior lights must not; see `_initialize`. */
       static pf1LightingDarkness = slot === "darknessSourceClass";
 
       /**
@@ -782,17 +691,8 @@ export function applyMixin() {
        * Widen a darkness source's fade band before core derives its border distance from it.
        *
        * @remarks
-       * `PointDarknessSource._initialize` computes `borderDistance = radius / (radius + _padding)`
-       * (`point-darkness-source.mjs:118`), and `_padding` is a class field fixed at construction, so
-       * the fade is a constant number of pixels and a large disc gets a proportionally sharper rim.
-       * Assigning here rather than in the constructor is what makes the setting live: `_initialize`
-       * re-reads it on every source initialisation.
-       *
-       * Only real darkness sources. `_padding` means something else on a light source, and the
-       * pooled fills bypass the machinery it feeds — their `_createShapes` returns early on
-       * `directPolygon` and never builds the padded `_visualShape` the fade band lives in
-       * (`render/pool.mjs`). Widening it there changes `borderDistance` with no padded shape to
-       * spend it on: a fade eating into the fill rather than sitting outside it.
+       * `borderDistance = radius / (radius + _padding)` (`point-darkness-source.mjs:118`); set here so
+       * the setting is live. Real darkness sources only: pooled fills build no padded `_visualShape`.
        */
       _initialize(data) {
         if (this.constructor.pf1LightingDarkness && !isSynthetic(this)) {
@@ -806,14 +706,8 @@ export function applyMixin() {
        * How far this source's clipped edge feathers.
        *
        * @remarks
-       * A getter, not a value, because it is a live setting: `_updateGeometry` reads
-       * `this.constructor.EDGE_OFFSET` afresh each time it meshes (`point-effect-source.mjs:176`),
-       * so a getter takes effect on the next source rebuild with nothing to invalidate.
-       *
-       * Foundry's own is `-8`, tuned small enough (§6.4) that a clipped light abutting a module
-       * region read as a hard step (2026-08-23). Every soft-edged source inherits this, the pooled
-       * synthetics included, which is the point: a `stack` clone has to feather at the same rate as
-       * the light it stands in for.
+       * A getter, read on each mesh (`point-effect-source.mjs:176`). Pooled fills inherit it, so a
+       * clone feathers as its light does.
        */
       static get EDGE_OFFSET() {
         return edgeOffset();
@@ -824,14 +718,9 @@ export function applyMixin() {
        * Render at a per-source lighting level when one has been assigned.
        *
        * @remarks
-       * `_dimLightingLevel` and `_brightLightingLevel` read like instance properties but are taken
-       * off `this.constructor` (`base-light-source.mjs:213-214`), so assigning them on a source does
-       * nothing — a correction to DESIGN.md §6.2.3, which said to do exactly that. The override goes
-       * one layer down instead, onto the uniforms those statics feed.
-       *
-       * Lets a darkness source darken a region by a specific amount rather than all the way to
-       * black, which is what a darkness spell needs on a lit map: one step down from ambient, not
-       * unlit.
+       * `_dimLightingLevel` and `_brightLightingLevel` are read off `this.constructor`
+       * (`base-light-source.mjs:213-214`), so the override sets the uniforms they feed. Lets a
+       * darkness darken one step rather than to black.
        */
       _updateCommonUniforms(shader) {
         super._updateCommonUniforms(shader);
@@ -846,9 +735,7 @@ export function applyMixin() {
           this[BAND_LEVEL] ?? level
         );
 
-        // §6.2.9. Both paths are kept and the corrections above are set either way: the absolute
-        // one switches off with the takeover, leaving the relative one, which is Foundry's own
-        // behaviour rather than a fallback to maintain.
+        // §6.2.9: the corrections above stay set for the relative path, Foundry's own.
         const tiers = this[TIERS];
         if (tiers && absolute()) applyAbsoluteZones(shader, tiers);
       }
@@ -857,25 +744,13 @@ export function applyMixin() {
        * @override
        * Force hard edges when this source is one piece of a split cell.
        *
-       * @see HARD_EDGES — two halves that each fade at the cut leave a seam, and
-       * overlapping them to hide it makes a bright line instead, because coloration
-       * blends additively.
+       * @see HARD_EDGES: two halves that each fade at the cut leave a seam.
        */
       _initializeSoftEdges() {
         super._initializeSoftEdges();
 
-        // Undo Foundry's complete-circle exemption for a clipped source, which §6.2.4's design
-        // otherwise triggers by accident. `_initializeSoftEdges` tests `this.shape`, and `shape` is
-        // deliberately left unclipped — the cut lives in `RENDER_SHAPE` and reaches only
-        // `_updateGeometry`. So a light with a bite taken out of it still reports as a perfect
-        // circle, Foundry disables soft edges on that basis, and the one boundary needing a feather
-        // — the cut — never gets one.
-        //
-        // 2026-08-23: a darkness adjacent to a torch has a sharp border at scene darkness 1, where
-        // the texture has no brightness step to feather and the visible edge is entirely the clipped
-        // light's.
-        //
-        // Only the circle test is undone; the performance-mode and preview gates stand.
+        // Undo the complete-circle exemption for a clipped source: `shape` is unclipped, so a bitten
+        // light still reads as a circle and its cut would get no feather. Other gates stand.
         if (this[RENDER_SHAPE]) {
           this._flags.renderSoftEdges =
             canvas.performance?.lightSoftEdges === true && !this.isPreview;
@@ -889,45 +764,26 @@ export function applyMixin() {
        * Scale the darkness layer's alpha to render a *partial* darkening.
        *
        * @remarks
-       * The darkness shader ignores lighting levels, rendering from `color` and `colorationAlpha`
-       * (`point-darkness-source.mjs:206-213`). Alpha is therefore the only way to darken an area one
-       * step rather than to black, which is what a darkness spell over lit ground needs.
-       *
-       * Applied here rather than by editing `data.alpha`, so the document's authored value stays
-       * intact and nothing has to be restored when the renderer is switched off.
+       * The darkness shader ignores lighting levels (`point-darkness-source.mjs:206-213`), so alpha
+       * is the dial. Applied here, leaving `data.alpha` authored.
        */
       _updateDarknessUniforms() {
         super._updateDarknessUniforms?.();
         const u = this.layers?.darkness?.shader?.uniforms;
         if (!u) return;
 
-        // Put back the vision mode's colour adjustment, which this shader skips by sampling
-        // `canvas.primary.renderTexture` directly. See `render/desaturate.mjs`.
-        //
-        // Except when the source is only carrying an animation (§6.2.6). Desaturating is what
-        // darkvision does to a darkness, and an animation-only source is not one — the ground under
-        // it is at whatever tier the texture says, Normal included. Left in, a darkness reducing
-        // Bright to Normal went grey for a darkvision observer purely because the GM had picked an
-        // animation for it (2026-08-24).
+        // Put back the vision mode's color adjustment (`render/desaturate.mjs`), except on an
+        // animation-only source (§6.2.6), which is not a darkness.
         if ("saturation" in u) u.saturation = this[DARK_ANIMATION] ? 0 : currentSaturation();
 
         const strength = this[STRENGTH];
         if (strength === undefined) return;
 
-        // Animation only: neutralise the darkening rather than reduce it.
-        //
-        // `finalColor *= mix(color, color * 0.33, darknessLevel) * colorationAlpha`
-        // (`darkness-lighting.mjs:119`), where `finalColor` starts as the rendered scene and the
-        // animation has already modified it. So the identity is white at alpha 1 — the source draws
-        // the scene back exactly as it found it, animated.
-        //
-        // `strength` is the tint: 0 keeps the source out of the way entirely, 1 restores its
-        // authored colour and the darkness with it. Interpolating the colour is what makes that a
-        // dial; interpolating the alpha runs from authored to pitch black with no neutral in it.
+        // Animation only: neutralize the darkening. The identity of `finalColor *= mix(color, color *
+        // 0.33, darknessLevel) * colorationAlpha` (`darkness-lighting.mjs:119`) is white at alpha 1.
+        // `strength` pulls the color from white toward its authored value.
         if (this[DARK_ANIMATION]) {
-          // Read back what `super` just wrote rather than rebuilding from `data.color`: already the
-          // resolved rgb, and a fresh array each call, so pulling it toward white cannot compound
-          // frame over frame.
+          // What `super` just wrote: a fresh array each call, so nothing compounds.
           const tint = Math.clamp(strength, 0, 1);
           const rgb = u.color ?? [1, 1, 1];
           u.color = [
@@ -947,10 +803,7 @@ export function applyMixin() {
        * Wrap whichever shader class was chosen, rather than replacing it.
        *
        * @remarks
-       * An animation's `darknessShader` supersedes the layer's `defaultShader`
-       * (`rendered-effect-source.mjs:278`), so substituting a fixed class here would leave a GM who
-       * picked Roiling Darkness with an unwrapped shader. Wrapping the result covers the default and
-       * all four animated variants with one substitution.
+       * An animation's `darknessShader` supersedes the default (`rendered-effect-source.mjs:278`).
        */
       _configureShaders() {
         const shaders = super._configureShaders();
@@ -966,20 +819,10 @@ export function applyMixin() {
        * Withhold the mesh when the source is hidden, or when the observer cannot perceive
        * darkness as darkness at all.
        *
-       * @see HIDDEN — this is the only reliable way to stop a darkness source drawing.
-       * Zeroing `colorationAlpha` leaves it visibly dark, so the shader must darken
-       * through something else as well.
+       * @see HIDDEN: the only reliable way to stop a darkness source drawing.
        *
        * @remarks
-       * The second condition is blindsight, and withholding is the whole mechanism — see
-       * `observerIgnoresDarkness`. Two attempts to neutralise the bubble inside the shader both
-       * failed: what the surrounding ground looks like is painted by the vision source, and no term
-       * available to a darkness shader reproduces it. Letting the ordinary pipeline draw the ground
-       * is the only way to get the same answer as the ground next to it.
-       *
-       * `this` is passed since §4.5.3: the answer is per-source now that blindsight no longer
-       * stands for the whole of a creature's vision, and a bubble beyond its reach must keep
-       * drawing.
+       * The second condition is blindsight, per source (`observerIgnoresDarkness`, §4.5.3).
        */
       _drawMesh(layerId) {
         const suppressed = layerId === "darkness" && observerIgnoresDarkness(this);
@@ -993,8 +836,7 @@ export function applyMixin() {
        * @override
        * Compute the clipped polygon, but do not install it as `shape`.
        *
-       * @see RENDER_SHAPE — `shape` also drives `testPoint` and the visibility mask, and
-       * clipping it made lights invisible rather than merely unlit.
+       * @see RENDER_SHAPE: `shape` also drives `testPoint` and the visibility mask.
        */
       _createShapes() {
         super._createShapes();
@@ -1013,10 +855,8 @@ export function applyMixin() {
         const base = this._visualShape ?? this.shape;
         if (!base?.applyConstraint) return;
 
-        // `applyConstraint` returns a new polygon and preserves `config` and `bounds`
-        // (`source-polygon.mjs:222`), which the mesher needs. Never mutate in place: an earlier
-        // version emptied a shape the model held a reference to, removing that suppressor from the
-        // field and blanking all the others.
+        // A new polygon keeping `config` and `bounds` (`source-polygon.mjs:222`); never mutate in place,
+        // the model holds the original.
         this[RENDER_SHAPE] = base.applyConstraint(clip);
         // The holes need no constraint: the cell they were cut from lies inside the swept shape.
         this[RENDER_HOLES] = this[CLIP_HOLES]?.length ? this[CLIP_HOLES] : null;
@@ -1027,14 +867,12 @@ export function applyMixin() {
        * Mesh the clipped polygon rather than `shape`.
        *
        * @remarks
-       * Swapping the field around `super` rather than reimplementing the meshing keeps Foundry's own
-       * maths — including `PointDarknessSource`'s padded variant — as the single source of truth for
-       * how a source becomes geometry.
+       * Swapping the field around `super` keeps Foundry's meshing, padded darkness included.
        */
       _updateGeometry() {
         const render = this[RENDER_SHAPE];
         // A cell with holes, drawn whole rather than cut into pieces (§6.2.1), real or synthetic; or
-        // one a darkness cut, whose colour fades past the cut. The real source draws that fade for
+        // one a darkness cut, whose color fades past the cut. The real source draws that fade for
         // all its pieces, so a clone never has a bite.
         const holes = this[RENDER_HOLES] ?? [];
         const bite = render ? (this[CLIP_BITE] ?? null) : null;

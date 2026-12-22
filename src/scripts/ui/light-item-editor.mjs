@@ -1,28 +1,13 @@
 /**
- * The light-source table editor — a sub-window off the module settings. DESIGN.md §12.8.
+ * The light-source table editor: a sub-window off the module settings. DESIGN.md §12.8.
  *
- * The table says which items give off light, what preset they give off, and what they burn. It ships
- * populated with PF1's core sources at RAW burn times, so a world that never opens this window still
- * gets a torch that lights and a lantern that drinks oil. This is where a world's own kit goes in —
- * a homebrew everburning lamp, a house-ruled burn time, an item named in another language.
+ * Which items give off light, which preset, and what they burn. Ships with PF1's core sources at RAW
+ * burn times. Matching is by item name, as a fallback: an item's own descriptor
+ * (`model/descriptor`) wins and needs no entry.
  *
- * ## The name is the key, and that is the feature
- *
- * `model/light-items` matches by item name, which torch's own README concedes the cost of: play in
- * another language and you write your own table. That is exactly what this window is for. The item's
- * own descriptor (`model/descriptor`, on its Advanced tab) is the other half — it wins wherever a GM
- * has been specific, and needs no table entry at all. Name matching as a *fallback* costs nothing;
- * name matching as the *only* route was the mistake.
- *
- * ## Held as a list, stored as a map
- *
- * The working copy is an **array** while the window is open, and only becomes the name-keyed object
- * on Save. Editing the key of a keyed object in place means deleting and re-inserting on every
- * keystroke, which reorders the list under the cursor and loses an entry the moment two rows are
- * briefly identical. A list has neither problem, and it makes the duplicate check one pass.
- *
- * Everything else follows `ui/preset-editor.mjs`: a working copy, nothing written until Save, and
- * closing without saving discards the lot.
+ * The working copy is an array while open and becomes the name-keyed map on Save, so editing a name
+ * neither reorders rows nor merges two briefly identical ones. Otherwise as `ui/preset-editor.mjs`:
+ * nothing is written until Save.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -38,17 +23,8 @@ import {
 export const MENU_KEY = "lightItemEditor";
 
 /**
- * What separates one alias from the next in the editor's text field.
- *
- * @remarks
- * **A semicolon, not a comma** (Hamilcarbarcas, 2026-08-30), and the shipped table is its own
- * proof: `Lamp` is also called *Lamp, common*. Splitting on commas turns that one alias into two
- * useless ones — `Lamp`, which is the entry's own name, and `common`, which is nothing. PF1 names
- * its equipment this way throughout (*Lantern, hooded*; *Lantern, bullseye*), so the comma was
- * never available here.
- *
- * This is the text field's grammar only. The table stores an array, so no saved world is affected
- * and there is nothing to migrate.
+ * Alias separator in the text field. A semicolon: PF1 names contain commas (*Lamp, common*;
+ * *Lantern, hooded*). The table itself stores an array.
  */
 const ALIAS_SEPARATOR = ";";
 
@@ -75,13 +51,8 @@ function select(name, options, value) {
 }
 
 /**
- * Preset options, with a dead key kept rather than quietly corrected.
- *
- * @remarks
- * An entry naming a preset the world has since deleted would otherwise land on whatever happens to
- * be first in the list, and the harvest would write that back on the next keystroke — a silent
- * change of what an item emits, made by opening a window to look at it. The missing key is offered
- * as its own selected option instead, so the GM is told and decides.
+ * Preset options. A deleted preset is kept as its own selected option rather than falling to the
+ * first entry, which the harvest would then write back silently.
  */
 function presetOptions(current) {
   const options = presetChoices().filter((choice) => choice.value !== CUSTOM);
@@ -95,8 +66,7 @@ function presetOptions(current) {
 const blankEntry = () => ({
   name: t("Items.New"),
   aliases: "",
-  // The first real preset. `presetChoices` leads with Custom, which means *from nowhere in
-  // particular* and is not a thing an item can emit.
+  // The first real preset; Custom is not something an item can emit.
   preset: presetChoices().find((choice) => choice.value !== CUSTOM)?.value ?? "",
   fuelItem: "",
   fuelHours: "",
@@ -120,8 +90,7 @@ class LightItemEditor extends foundry.applications.api.ApplicationV2 {
     position: { width: 560, height: "auto" },
     form: {
       handler: LightItemEditor.#onSubmit,
-      // Save validates — two entries cannot share a name — and a refusal has to leave the window
-      // open on the offending row. Closed manually on success instead.
+      // Save can refuse a duplicate name and must leave the window open; closed manually on success.
       closeOnSubmit: false,
     },
     actions: {
@@ -135,7 +104,7 @@ class LightItemEditor extends foundry.applications.api.ApplicationV2 {
   /** The working copy, as a list. Nothing here is stored until Save. */
   #working = LightItemEditor.#toList(itemTable());
 
-  /** Index into {@link #working}, not a key — the name is editable and cannot address a row. */
+  /** Index into {@link #working}, not a key: the name is editable. */
   #current = 0;
 
   /* -------------------------------------------- */
@@ -154,13 +123,8 @@ class LightItemEditor extends foundry.applications.api.ApplicationV2 {
   }
 
   /**
-   * The rows, back as the stored map.
-   *
-   * @remarks
-   * A fuel entry needs **both** halves to mean anything: an item with no duration would consume
-   * forever, a duration with no item names nothing to consume. Either way the answer is *this
-   * source has no fuel*, which is what an everburning torch is and a legitimate thing to be — the
-   * same normalisation `model/descriptor` applies to the sheet's version of these fields.
+   * The rows, back as the stored map. Fuel needs both item and hours, or the source has no fuel
+   * (same rule as `model/descriptor`).
    */
   static #toTable(rows) {
     const table = {};
@@ -284,11 +248,7 @@ ${row ? this.#pane(row) : `<p class="notification info">${esc(t("Items.NoneYet")
     content.innerHTML = result;
   }
 
-  /**
-   * One delegated listener, for `ui/preset-editor.mjs`'s reason: the controls come and go with the
-   * selected row, and a per-control listener would need re-binding on every render. A stable bound
-   * field removed before it is added, or `_onRender` stacks a copy per render.
-   */
+  /** One delegated listener, as in `ui/preset-editor.mjs`. */
   #onChange = (event) => {
     const name = event.target?.name;
     if (!name) return;
@@ -302,9 +262,7 @@ ${row ? this.#pane(row) : `<p class="notification info">${esc(t("Items.NoneYet")
 
     this.#harvest();
 
-    // The name is what the select shows, so it has to re-render — but only on the name, and only on
-    // `change`, which fires at blur. Re-rendering per keystroke would rebuild the input under the
-    // cursor.
+    // The select shows the name, so re-render on a name change (`change` fires at blur).
     if (name === "name") this.render();
   };
 
@@ -376,14 +334,8 @@ ${row ? this.#pane(row) : `<p class="notification info">${esc(t("Items.NoneYet")
   }
 
   /**
-   * @remarks
-   * Two entries with the same name is the one thing a keyed table cannot express, and the failure is
-   * silent: the second simply replaces the first, so a GM's edit disappears with no message. Refused
-   * here, naming the duplicate — and the window stays open, which is why `closeOnSubmit` is off.
-   *
-   * A row with no name or no preset is dropped rather than refused. That is a *New light source*
-   * somebody added and thought better of, not a mistake to argue with, and it names nothing so it
-   * can collide with nothing.
+   * Refuse duplicate names, which a keyed table would silently collapse. Rows with no name or no
+   * preset are dropped.
    */
   static async #onSubmit() {
     this.#harvest();
