@@ -237,7 +237,8 @@ export function refresh() {
 }
 
 /**
- * Re-attach synthetic sources after Foundry rebuilds its light source collection.
+ * Re-attach synthetic sources after Foundry rebuilds its light source collection. Registered when
+ * this file first loads: no synthetic source exists before then.
  *
  * `EffectsCanvasGroup#initializeLightSources` iterates the existing collection and fires this hook
  * afterwards, its docstring explicitly inviting packages to add sources programmatically
@@ -254,3 +255,5 @@ export function registerHooks() {
   // Sources are per-canvas; a scene change invalidates them all.
   Hooks.on("canvasTearDown", () => registry.clear());
 }
+
+registerHooks();

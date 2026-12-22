@@ -8,6 +8,10 @@ Reference for `game.pf1Lighting`, the module's console surface.
 
 Console output is deliberately untranslated, whatever language the world is set to.
 
+The `probe.*` and `spike.*` tools, and `render.darknessGates`, load on first use. The first call in
+a session returns a promise (`await` it, or read the console); later calls return their result
+directly.
+
 ---
 
 ## Contents

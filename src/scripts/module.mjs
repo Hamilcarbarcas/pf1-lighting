@@ -73,12 +73,15 @@ import * as wallMask from "./render/wall-mask.mjs";
 import * as lightRamps from "./render/light-ramps.mjs";
 import * as tierPaint from "./render/paint.mjs";
 import * as levels from "./render/levels.mjs";
-import * as synthetic from "./spike/synthetic.mjs";
-import * as bench from "./spike/bench.mjs";
-import * as churn from "./spike/churn.mjs";
-import * as subdivide from "./spike/subdivide.mjs";
-import * as probe from "./spike/probe.mjs";
-import * as darknessLevel from "./spike/darkness-level.mjs";
+import { spikeFile } from "./spike-loader.mjs";
+
+// `spike/` loads on first use (`spike-loader.mjs`).
+const synthetic = spikeFile("./spike/synthetic.mjs");
+const bench = spikeFile("./spike/bench.mjs");
+const churn = spikeFile("./spike/churn.mjs");
+const subdivide = spikeFile("./spike/subdivide.mjs");
+const probe = spikeFile("./spike/probe.mjs");
+const darknessLevel = spikeFile("./spike/darkness-level.mjs");
 
 Hooks.once("init", () => {
   // The API goes up first, at `init` rather than `ready` (§11.2).
@@ -196,7 +199,6 @@ Hooks.once("init", () => {
   // The transition width is read when a ramp's levels are built, so a change repaints.
   transition.setRefresh(() => tierPaint.repaint({ force: true }));
 
-  synthetic.registerHooks();
   registry.registerHooks();
   // §12 light effects. After `registry`, so a rebuild it triggers finds the registry's
   // invalidation hooks already listening.
@@ -603,7 +605,7 @@ Hooks.once("ready", () => {
 
       // Every gate between a darkness source and its animation reaching the screen, plus the
       // observer's senses. Compare it across selected tokens.
-      darknessGates: probe.darknessGates,
+      darknessGates: probe("darknessGates"),
 
 
       // A/B for a hard-rimmed darkness disc: turn off the global-light `ERASE` and repaint. If the
@@ -670,23 +672,23 @@ Hooks.once("ready", () => {
 
     // Vertical slice harnesses
     spike: {
-      spawn: synthetic.spawn,
-      destroy: synthetic.destroy,
-      clear: synthetic.clear,
-      list: synthetic.list,
-      refresh: synthetic.refresh,
-      ngon: synthetic.ngon,
-      bench: bench.bench,
-      compare: bench.compare,
-      churn: churn.run,
-      subdivide: subdivide.run,
-      emitterPaths: subdivide.emitterPaths,
-      suppressorPaths: subdivide.suppressorPaths,
+      spawn: synthetic("spawn"),
+      destroy: synthetic("destroy"),
+      clear: synthetic("clear"),
+      list: synthetic("list"),
+      refresh: synthetic("refresh"),
+      ngon: synthetic("ngon"),
+      bench: bench("bench"),
+      compare: bench("compare"),
+      churn: churn("run"),
+      subdivide: subdivide("run"),
+      emitterPaths: subdivide("emitterPaths"),
+      suppressorPaths: subdivide("suppressorPaths"),
       // §7.0 spike: can the darkness-level texture carry the five tiers?
-      darknessBands: darknessLevel.bands,
-      darknessPaint: darknessLevel.paint,
-      darknessClear: darknessLevel.clear,
-      darknessAt: darknessLevel.sample,
+      darknessBands: darknessLevel("bands"),
+      darknessPaint: darknessLevel("paint"),
+      darknessClear: darknessLevel("clear"),
+      darknessAt: darknessLevel("sample"),
     },
 
     // Native darkness suppression (DESIGN.md §4.1.1)
@@ -763,23 +765,23 @@ Hooks.once("ready", () => {
 
     // Readouts
     probe: {
-      at: probe.at,
-      tokens: probe.tokens,
-      stack: probe.stack,
-      sources: probe.sources,
-      geometry: probe.geometry,
-      vision: probe.vision,
-      darkness: probe.darkness,
-      perception: probe.perception,
+      at: probe("at"),
+      tokens: probe("tokens"),
+      stack: probe("stack"),
+      sources: probe("sources"),
+      geometry: probe("geometry"),
+      vision: probe("vision"),
+      darkness: probe("darkness"),
+      perception: probe("perception"),
       // What is *painting* at a point, as against what the model says is there (§7.0)
-      paintersAt: probe.paintersAt,
+      paintersAt: probe("paintersAt"),
       // Which of `field()`'s cells cover a point: the picture's answer, next to `evaluate()`'s.
-      cellsAt: probe.cellsAt,
+      cellsAt: probe("cellsAt"),
       // Which of Foundry's reveal paths is painting a point for each observer: for wrong-color or
       // wrong-brightness terrain, as against a wrong tier.
-      reveals: probe.reveals,
-      mark: probe.mark,
-      clearMark: probe.clearMark,
+      reveals: probe("reveals"),
+      mark: probe("mark"),
+      clearMark: probe("clearMark"),
     },
   };
 
