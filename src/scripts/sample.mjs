@@ -3,7 +3,7 @@
  */
 
 /**
- * Every grid space a token occupies, as centre points.
+ * Every grid space a token occupies, as center points.
  *
  * @remarks
  * The bounds walk is the live path; v13 has no `getOccupiedGridSpaceOffsets`. The optional call
@@ -35,9 +35,9 @@ export function footprint(token) {
 }
 
 /**
- * The points the `"majority"` sample reads. One square or smaller: the centre and the four points
+ * The points the `"majority"` sample reads. One square or smaller: the center and the four points
  * halfway to the corners (core's visibility test points, minus the edge ones). Larger: every
- * occupied square's centre, plus the token centre when it isn't one of them.
+ * occupied square's center, plus the token center when it isn't one of them.
  */
 export function majorityPoints(token) {
   const doc = token?.document;

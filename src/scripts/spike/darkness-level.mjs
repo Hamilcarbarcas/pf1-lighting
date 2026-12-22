@@ -1,20 +1,16 @@
 /**
  * Spike: can the darkness-level texture carry all five tiers? DESIGN.md §7.0.
  *
- * The renderer expresses "this area is Dim" by synthesising a light source — an object with an
- * origin, falloff, wall sweep, darkness band and a dozen uniforms — where what exists is a number.
- * Every seam bug in §7.0 was a property of `GlobalLightSource` a stand-in had not cloned.
- *
  * Foundry has exactly one channel shaped like "here is a computed field, render it":
  * `canvas.effects.illumination.darknessLevelMeshes`, a cached container rendered to a texture every
  * lighting and vision shader samples per fragment (`base-lighting.mjs` `COMPUTE_ILLUMINATION`).
  * Because the vision shaders sample it too, a region written there keeps its brightness through a
- * vision source's paint — the one property no light fill has.
+ * vision source's paint, the one property no light fill has.
  *
  * This spike answers one question: do five distinct tiers land visibly distinctly on a `[0,1]`
- * scalar, on a real scene? Darkness level is not the inverse of brightness — it feeds
+ * scalar, on a real scene? Darkness level is not the inverse of brightness: it feeds
  * `mix(ambientDaylight, ambientDarkness, level)`, after which the scene's `weights` decide what dim
- * and bright mean relative to that — so the mapping is empirical, not algebraic.
+ * and bright mean, so the mapping is empirical, not algebraic.
  *
  * No tiers, cells, or integration are attempted. If the bands are indistinguishable the whole
  * approach dies here, cheaply.
@@ -23,10 +19,10 @@
  * (`adjust-darkness-level.mjs:68-85`): one with `AdjustDarknessLevelRegionShader` into
  * `illumination.darknessLevelMeshes`, one with `IlluminationDarknessLevelRegionShader` into
  * `visibility.vision.light.global.meshes`. Both need `shader.mode` and `shader.modifier`, and both
- * are needed — the first writes the texture, the second keeps global illumination consistent.
+ * are needed: the first writes the texture, the second keeps global illumination consistent.
  *
- * `RegionMesh` wants a Region placeable, but only ever touches `region.geometry` — `refCount`,
- * `_updateBuffers()`, binding (`regions/mesh.mjs:22`, `:180-185`) — so a duck-typed stub carrying a
+ * `RegionMesh` wants a Region placeable, but only ever touches `region.geometry` (`refCount`,
+ * `_updateBuffers()`, binding: `regions/mesh.mjs:22`, `:180-185`), so a duck-typed stub carrying a
  * `PIXI.Geometry` with an `aVertexPosition` attribute suffices. `EffectsCanvasGroup#getDarknessLevel`
  * also calls `mesh.region.document.testPoint` (`effects.mjs:394`), so the stub carries that too or
  * it throws for every caller.
@@ -63,10 +59,8 @@ function geometryOf(polygon) {
  * Everything `RegionMesh` and its shaders read off a Region, enumerated in one place.
  *
  * @remarks
- * Listed rather than discovered, after finding two of them one crash at a time. A stub satisfying
- * the constructor but not a later reader throws inside PIXI's render loop once per frame, blacking
- * the canvas out instead of producing an attributable error — so adding the next missing property
- * when it crashes is an unusually expensive loop here.
+ * Listed rather than discovered: a stub satisfying the constructor but not a later reader throws
+ * inside PIXI's render loop once per frame, blacking the canvas out.
  *
  * | Property | Read by |
  * | --- | --- |
@@ -134,7 +128,7 @@ export function paint(polygon, level, id) {
   const region = regionStub(polygon, geometry);
 
   // OVERRIDE, so the number on screen is the one asked for rather than a modifier on the scene's
-  // own level — the point is to see where the tiers land.
+  // own level: the point is to see where the tiers land.
   const MODE_OVERRIDE = 0;
 
   const dl = new RegionMesh(region, shaders.AdjustDarknessLevelRegionShader);
@@ -177,7 +171,7 @@ function refresh() {
  * @remarks
  * The whole spike. View the result with nothing selected (god's eye), then with a normal-vision
  * token, then with a darkvision or true-seeing token. The question is whether the bands stay
- * distinguishable in all three — what a light fill fails to do, and the only reason to consider
+ * distinguishable in all three: what a light fill fails to do, and the only reason to consider
  * this mechanism.
  *
  * @param {number[]} [levels] - Darkness levels to sample, 0..1

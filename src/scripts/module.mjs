@@ -1,8 +1,6 @@
 /**
- * pf1-lighting — entry point.
- *
- * Current state: the DESIGN.md §8.1 vertical slice. Nothing here changes how a scene
- * looks on its own; everything is driven from the console via `game.pf1Lighting`.
+ * pf1-lighting: entry point. Hook wiring, in dependency order, and the `game.pf1Lighting` debug
+ * surface.
  */
 
 import { MODULE_ID } from "./constants.mjs";
@@ -84,23 +82,14 @@ import * as darknessLevel from "./spike/darkness-level.mjs";
 
 Hooks.once("init", () => {
   // The API goes up first, at `init` rather than `ready` (§11.2).
-  // `game.modules.get("pf1-lighting").api` is the address another module looks at — Foundry's
-  // convention. The `game.pf1Lighting.api` alias assigned in `ready` is the same frozen object, for
-  // console use.
-  //
-  // Timing is the substance rather than tidiness: an API published in `ready` races every consumer's
-  // own `ready` on module load order, so its existence would depend on alphabetical luck.
+  // Published in `ready`, it would race every consumer's own `ready` on module load order.
   publicApi.publish();
 
-  // First, and before any `registerSettings` call. Every module setting read on a hot path goes
-  // through this cache, and its invalidation hooks must be listening before anything can write a
-  // setting. Registering a setting does not itself write one, so nothing is missed by being here
-  // rather than earlier. See `settings-cache.mjs` for the 14.7 µs measurement behind it.
+  // Before any `registerSettings` call: invalidation must be listening before anything writes.
   settingsCache.registerHooks();
 
-  // Before anything reads a tier. Registers the region behaviour's data model and icon; its label is
-  // deliberately not set here and comes from `lang/en.json` — see `areas.registerBehavior` for why a
-  // literal cannot work.
+  // Before anything reads a tier. The region behavior's data model and icon; its label comes from
+  // `lang/en.json` (`areas.registerBehavior`).
   areas.registerBehavior();
 
   suppression.registerSettings();
@@ -139,11 +128,10 @@ Hooks.once("init", () => {
   // The appearance numbers, edited in their own window (§10.6). Registered after the
   // modules that own the keys, so the menu never opens on a key that does not exist yet.
   soften.registerSettings();
-  // One width for every brightness boundary (§6.4.3). Registered before the producers that read it —
-  // the ground halos, a spill band and a light's zones all fade over this distance.
+  // One width for every brightness boundary (§6.4.3), before the producers that read it.
   transition.registerSettings();
   // Whether that width is delivered by blurring the whole field or by a gradient per region
-  // (§6.4.4). One switch, two implementations, so they can be compared on the same scene.
+  // (§6.4.4).
   fieldBlur.registerSettings();
   // Observer-relative *drawing*: ground the viewer cannot see is painted Dark, the same
   // treatment an umbra already gets (§4.3.1). Registered here, where `paint` reads it.
@@ -169,27 +157,22 @@ Hooks.once("init", () => {
   // §3.4.1's one number, registered before the window that edits it by name.
   geodesic.registerSettings();
   spillConfig.registerSettings();
-  // Last of the menus, and it must follow `levels`, `soften` and `blindness` — it reads their
-  // keys by name and `game.settings.settings` has to already hold them for the defaults button.
+  // Last of the menus, after `levels`, `soften`, and `blindness`: it reads their keys by name.
   visuals.registerSettings();
   observer.registerKeybindings();
   observer.registerSceneControls();
-  // Hides its settings row from players at `ready` — client-scoped, so Foundry's own world-scope
-  // filter cannot do it.
+  // Hides its client-scoped settings row from players at `ready`.
   observer.registerHooks();
   motion.registerHooks();
 
-  // The vision layer's verdicts, handed down to the suppression layer. Injected rather than imported
-  // so the dependency runs one way only — see `setVisionModel`.
+  // The vision layer's verdicts, injected so the dependency runs one way (`setVisionModel`).
   suppression.setVisionModel({
     blinds: blindness.modelBlinds,
     darkSightRadius: blindness.darkSightRadius,
-    // Narrower deliberately: the blinded condition strips sight, and true seeing is sight. Only
-    // blindsight survives it, so it needs its own reach. See `blindness.blindsightRadius`.
+    // Narrower: only blindsight survives the blinded condition (`blindness.blindsightRadius`).
     blindsightRadius: blindness.blindsightRadius,
     darkSightBrightness: blindness.darkSightBrightness,
-    // §4.5.4. Narrower again than either of the two above: no visual sense at all, so both radii
-    // go and blindsight is what is left. Injected on the same seam for the same reason.
+    // §4.5.4: no visual sense at all, so both radii go and blindsight is what is left.
     sightless: sightless.sourceIsSightless,
     perceptionActive: perception.isPerceptionEnabled,
   });
@@ -198,31 +181,25 @@ Hooks.once("init", () => {
   // `darkSightRange`, so perception cannot import it back without a cycle between peers.
   perception.setUmbraModel({ clampAt: umbra.clampAt });
 
-  // §4.5.3. Blindsight withholding is bounded by the sense's own range now that blindsight is no
-  // longer the whole of a creature's vision, and `render/` must not import from `vision/` — so the
-  // reach comes down the same seam as everything else that crosses that line.
+  // §4.5.3: blindsight withholding is bounded by the sense's range; `render/` must not import
+  // from `vision/`.
   desaturate.setBlindsightReach(perception.blindsightRange);
 
-  // §4.4c. The same seam again, and here it is the only way across: `model/` has never imported from
-  // `vision/` in either direction, and the question — is PF1's low-light multiplier in play for this
-  // client — is PF1 plumbing that belongs with the rest of the mixin.
+  // §4.4c: is PF1's low-light multiplier in play for this client? `model/` never imports `vision/`.
   registry.setLowLightProbe(llv.isActive);
   // Its own hooks rather than the renderer's: controlling a token changes what the ambient is worth
   // without moving a light, a wall or a region, so nothing else on the canvas restales the field.
   llv.registerHooks();
 
-  // Same injection seam as the two above: `render/darkness-texture.mjs` reads from `soften`, so
-  // the settings callback comes back the other way rather than as a second import.
+  // Injected: `render/darkness-texture.mjs` reads from `soften`.
   soften.setGroundRefresh(darknessTexture.refreshFilters);
-  // The transition width is read when a ramp's levels are built, so a change repaints rather than
-  // re-syncing a filter. Same injection seam, same reason.
+  // The transition width is read when a ramp's levels are built, so a change repaints.
   transition.setRefresh(() => tierPaint.repaint({ force: true }));
 
   synthetic.registerHooks();
   registry.registerHooks();
-  // §12 light effects. After `registry`, so a rebuild it triggers finds the registry's own
-  // invalidation hooks already listening — `sync` invalidates directly, but the ordinary
-  // `initializeLightSources` path has to reach both.
+  // §12 light effects. After `registry`, so a rebuild it triggers finds the registry's
+  // invalidation hooks already listening.
   companion.registerHooks();
   // The GM relay (§12.5). Operations are registered before the channel opens at `ready`, so a
   // request cannot arrive for a handler that is not there yet.
@@ -233,36 +210,26 @@ Hooks.once("init", () => {
   tileHud.registerHooks();
   tileConfig.registerHooks();
   emitterPip.registerHooks();
-  // The record reader, injected rather than imported: `light-items` is read *by* `companion`'s
-  // consumers and must not import it back. Same seam and same reason as `suppression.setVisionModel`
-  // and `perception.setUmbraModel`.
+  // Injected: `light-items` is read *by* `companion`'s consumers and must not import it back.
   lightItems.setRecordReader(companion.list);
   lightItems.registerHooks();
   // A lit item handed over, dropped or looted keeps burning on its new bearer (§12.8.1).
   carry.registerHooks();
   // The per-item descriptor (§12.7): its section on the item sheet's Advanced tab, and the driver
-  // that turns a buff's active state into a light. The driver's `canvasReady` hook must be
-  // registered after `companion`'s, so the sources for the scene exist before anything reconciles
-  // against them.
+  // that turns a buff's active state into a light. Its `canvasReady` hook follows `companion`'s.
   itemDescriptor.registerHooks();
   buffDriver.registerHooks();
-  // No on-use trigger, and there is not meant to be one (Hamilcarbarcas, 2026-08-31). The descriptor
-  // belongs on exactly two things — a physical item that is lit, and a buff that emits while active.
-  // Lighting a spell's targets is `api.lights.apply`, or a buff carrying a descriptor and delivered
-  // to the target. Built, withdrawn and deleted; DESIGN.md §12.13 step 10 says why before anyone
-  // rebuilds it.
-  // The management window (§12.10), as a button on the Lighting scene controls. Registration order
-  // against `sceneConfig.registerSceneControls` does not matter — that one deletes and renumbers
-  // core's tools while this only adds a key, and the two never touch the same entry. `order: 6.5`
-  // is what places it, after the four tier buttons and before core's reset and clear.
+  // No on-use trigger, by design (DESIGN.md §12.13 step 10): a spell's targets are lit by
+  // `api.lights.apply` or a delivered buff carrying a descriptor.
+  // The management window (§12.10), as a button on the Lighting scene controls. `order: 6.5` places
+  // it, after the four tier buttons and before core's reset and clear, in any registration order.
   effectsWindow.registerSceneControls();
   // A region's *shape* changes on `updateRegion` and its *values* on `updateRegionBehavior`,
-  // which does not touch the region document at all — so both, or editing the tier does nothing
-  // until the region is nudged.
+  // which does not touch the region document, so both.
   areas.registerHooks();
-  // After `areas`, and the ordering is real. `spill.registerHooks` ends by calling
-  // `areas.registerProvider`, and a provider's bands fold after the drawn regions — the only order
-  // in which an `AT_LEAST` spill survives an `AT_MOST` room clamp (§3.4).
+  // After `areas`: `spill.registerHooks` calls `areas.registerProvider`, and a provider's bands fold
+  // after the drawn regions, the only order in which an `AT_LEAST` spill survives an `AT_MOST` room
+  // clamp (§3.4).
   spill.registerHooks();
   readout.registerHooks();
   cellOverlay.registerHooks();
@@ -271,37 +238,30 @@ Hooks.once("init", () => {
   // Swaps core's two ten-second transition buttons for one per tier (§10.5.2).
   sceneConfig.registerSceneControls();
   renderer.registerHooks();
-  // Solves the light weights against the scene's ambient colours, per canvas.
+  // Solves the light weights against the scene's ambient colors, per canvas.
   ambient.registerHooks();
-  // Soft transitions: the light-edge inset and the darkness-texture blur (§3.2.1, §6.4). Its own
-  // hook set rather than the renderer's, deliberately: the tier field has to repaint when the
-  // observer moves, which must not drag source re-initialisation behind it (§9.5).
+  // The observer-relative repaint (§6.4). Its own hooks: an observer moving must not drag source
+  // re-initialization behind it (§9.5).
   tierPaint.registerHooks();
   umbraEdges.registerHooks();
   desaturate.registerHooks();
   // §6.2.11's single desaturation pass, on `canvas.environment`. That group is rebuilt on every
   // canvas draw, so the filter is re-attached at `canvasReady` rather than installed once.
   greyscale.registerHooks();
-  // §6.4.7 — the segments the field blur must not cross. Its own hooks rather than the renderer's: a
-  // wall moving changes the mask without changing a single brightness, and a door opening changes it
-  // without moving anything at all.
+  // §6.4.7: the segments the field blur must not cross. Its own hooks: walls and doors change the
+  // mask without changing a brightness.
   wallMask.registerHooks();
 
-  // A prototype patch, so it neither races the canvas group's construction nor cares who else has
-  // touched the class.
+  // A prototype patch, so it neither races the canvas group's construction nor the class's owners.
   detection.patchEffectsGroup();
 
-  // `init`, and it has to be. `EnvironmentCanvasGroup` builds the global light source in its
-  // constructor as a non-writable value property (`environment.mjs:29-30`), and the canvas groups
-  // are created in `Canvas#initialize()` (`board.mjs:582`), long before `canvasInit` fires
-  // (`board.mjs:1024`). Patching the CONFIG slot later leaves the live singleton an instance of the
-  // stock class, unreplaceable. Found 2026-08-23, from the mixin reporting `patched: true` while the
-  // source went on behaving as though it were not.
+  // `init`: `EnvironmentCanvasGroup` builds the global light source in its constructor as a
+  // non-writable value (`environment.mjs:29-30`), in `Canvas#initialize()` (`board.mjs:582`), long
+  // before `canvasInit` (`board.mjs:1024`).
   ambient.applyMixin();
 
-  // Also a prototype patch, and also once: the clip has to reach Foundry's visibility mask as well
-  // as the mesh (§6.2.4's third consumer). Self-gating on `RENDER_SHAPE`, so it does nothing at all
-  // with the renderer off.
+  // The clip reaches Foundry's visibility mask as well as the mesh (§6.2.4). Self-gating on
+  // `RENDER_SHAPE`, so inert with the renderer off.
   clip.patchVisibility();
 
   // The observer-relative half of the same idea: an umbra removes a region from what one creature's
@@ -330,24 +290,17 @@ Hooks.once("init", () => {
   // groups are built inside `Canvas#initialize()` and the class has no CONFIG slot to swap.
   darknessMask.applyPatch();
 
-  // The other half, and the one that mattered: core paints unseen ground from the darkness-level
-  // texture, which since §7.0 is where this module writes its model, so fog reproduced every
-  // darkness disc and umbra. A CONFIG class swap, and it must precede the first canvas draw, every
-  // effects layer reading that slot in its own `_draw`.
+  // Core paints unseen ground from the darkness-level texture, where this module writes its model
+  // (§7.0). A CONFIG class swap, before the first canvas draw.
   darknessMask.applyFilterPatch();
-  // The third darkening of unseen ground — Foundry's fog overlay, hard-coded at half black.
-  // Same CONFIG-slot rule as the filter above: swapped at `init`, before the canvas is drawn.
+  // The third darkening of unseen ground: Foundry's fog overlay, hard-coded at half black.
   darknessMask.applyFowPatch();
 
-  // §4.5.3 — blindsight stops masquerading as darkvision. `init` rather than `setup`, and a
-  // prototype patch rather than a CONFIG subclass, for one reason: every scene's embedded
-  // TokenDocuments are constructed in `Game#initializeDocuments` (`game.mjs:739`) before the
-  // `setup` hook at `:746`, so a class swap would reach only tokens created afterwards. PF1's own
-  // `init` callback is registered first and has already installed `TokenDocumentPF` by now.
+  // §4.5.3: blindsight stops masquerading as darkvision. A prototype patch at `init`: embedded
+  // TokenDocuments are constructed in `Game#initializeDocuments` (`game.mjs:739`), before `setup`.
   senses.applyPatch();
 
-  // §4.5.4's Senses-window checkbox. The hook is registered at `init` because it only listens; the
-  // form-handler wrap it depends on goes in at `setup`, where `pf1.applications` exists.
+  // §4.5.4's Senses-window checkbox. The hook only listens; the form wrap goes in at `setup`.
   sightless.registerHooks();
 });
 
@@ -361,23 +314,20 @@ Hooks.once("init", () => {
 Hooks.once("setup", () => {
   detection.mixinDetectionModes();
 
-  // Also `setup`, for the same class of reason: PF1 installs `LLVMixin` on the placeable classes
-  // during `init`, so this must follow it, and run once, so the chain does not grow a link per canvas
-  // draw.
+  // `setup`: after PF1's `LLVMixin` (`init`), and once, so the chain does not grow per draw.
   llv.applyMixin();
   llv.gatePf1Reinit();
 
-  // Must follow `llv.applyMixin()` — both wrap `CONFIG.Token.objectClass`, each guarding on its own
-  // static mark, so order decides the chain but not whether both apply.
+  // After `llv.applyMixin()`: both wrap `CONFIG.Token.objectClass`; order decides the chain.
   observer.applyMixin();
 
   // `setup`, because PF1 assigns `CONFIG.Canvas.visionModes.darkvision` during `init`
   // (`pf1.mjs:261`) and anything earlier is overwritten. Zeroes Foundry's five desaturation routes
-  // so §6.2.11's single pass is the only thing greying anything.
+  // so §6.2.11's single pass is the only one.
   greyscale.neutralise();
 
   // §4.5.4. `setup`, because both reach into `pf1.applications`, which PF1 populates during its own
-  // `init` — the Senses window's save handler, and the sense tag on the Attributes tab.
+  // `init`: the Senses window's save handler, and the sense tag on the Attributes tab.
   sightless.applyFormPatch();
   sightless.applySheetPatch();
 });
@@ -391,14 +341,8 @@ Hooks.on("canvasInit", () => {
 Hooks.once("ready", () => {
   game.pf1Lighting = {
     motionSwitches: motion.switches,
-    // The supported surface — DESIGN.md §11. Everything else on this object is a debug readout: it
-    // logs, gains and loses fields as diagnoses need them, and several entries hand back live
-    // internals. `api` is the half that promises not to change under a consumer, and `api.version`
-    // is how one feature-detects.
-    //
-    // A console alias rather than the address. Another module should use
-    // `game.modules.get("pf1-lighting").api`, published at `init` and the same frozen object. This
-    // exists because `pf1-lighting.api` cannot be typed — the hyphen is a minus sign.
+    // The supported surface (DESIGN.md §11); everything else here is a debug readout that changes
+    // shape freely. A console alias: another module uses `game.modules.get("pf1-lighting").api`.
     //
     //   game.pf1Lighting.api.perceivedBy(token, { sample: "min" })
     //   game.pf1Lighting.api.brightnessOf([a, b, c], { observer })
@@ -416,8 +360,7 @@ Hooks.once("ready", () => {
     // §3.2.1's resolution rule on its own: set levels contend, relative bands sum. Takes the same
     // shape `evaluate().emitters` returns, so a suspect reading can be re-run by hand.
     //
-    // Not named `stack`: `probe.stack()` has meant the sources under the cursor since the vertical
-    // slice, and two things called that would be one console typo apart.
+    // Not `stack`: `probe.stack()` is the sources under the cursor.
     stackEmitters,
     tiers,
 
@@ -427,9 +370,7 @@ Hooks.once("ready", () => {
     //   game.pf1Lighting.settings("renderEnabled")               // read one
     //   game.pf1Lighting.settings("renderEnabled", true)         // write one
     //
-    // §10.6 removed the menu rows for eight switches as development bisection aids rather than play
-    // features (2026-08-26) — the rows, not the switches, and a switch reachable only by remembering
-    // its exact key is gone in practice. `hidden: true` marks the ones this is the only route to.
+    // `hidden: true` marks the ones with no menu row (§10.6), which this is the only route to.
     settings: (key, value) => {
       const all = [...game.settings.settings.values()].filter((s) => s.namespace === MODULE_ID);
 
@@ -437,10 +378,7 @@ Hooks.once("ready", () => {
         const report = {};
         for (const setting of all) {
           report[setting.key] = {
-            // Localised here, and it has to be. `setting.name` is a key since §10.11, resolved by
-            // Foundry when it renders a settings row, and 32 of the 38 settings below are
-            // `config: false` and never get one. This readout is their only interface, so without
-            // this the console prints `PF1LIGHTING.Setting.renderEnabled.Name`.
+            // Localized here: a keyed `setting.name` (§10.11) is resolved only when a row renders.
             name: game.i18n.localize(setting.name),
             scope: setting.scope,
             hidden: setting.config !== true,
@@ -467,26 +405,22 @@ Hooks.once("ready", () => {
     //
     //   light.document.update(game.pf1Lighting.presets.apply("deeperDarkness"))
     //
-    // Deliberately no matcher: the stored `preset` records where the numbers came from, which is
-    // history and not recoverable by looking at them.
+    // No matcher: the stored `preset` records where the numbers came from.
     presets: {
-      // A function rather than the object: the table is a world setting since the editor landed, and
-      // a snapshot taken at `ready` would go stale the first time it is edited.
+      // A function: the table is a world setting, and a snapshot would go stale.
       table: presets.table,
       apply: presets.applyPreset,
       choices: presets.presetChoices,
       label: presets.presetLabel,
       builtIn: presets.BUILT_IN,
-      // The editor, and what it is currently looking at. `customised: false` means this world
-      // has never saved it and still tracks the module's own table.
+      // The editor. `customised: false` means this world still tracks the module's own table.
       edit: presetEditor.open,
       status: presetEditor.status,
       reset: presets.resetTable,
     },
 
-    // §12 light effects — a spell or a lantern that follows its bearer. Step 1 of §12.13: the
-    // sources are real and the records persist, but every write is a direct document update, so
-    // this is a GM console surface until step 2 puts the relay in.
+    // §12 light effects: a spell or a lantern that follows its bearer. Writes go through the GM
+    // relay (§12.5).
     //
     //   game.pf1Lighting.effects.status()
     //   game.pf1Lighting.effects.apply(token, { preset: "darkness", label: "Darkness" })
@@ -497,30 +431,25 @@ Hooks.once("ready", () => {
       clear: companion.clear,
       clearAll: companion.clearAll,
       list: companion.list,
-      // A real AmbientLight, not an effect — §12.11. Deliberately a different verb, because what it
-      // makes is owned by the scene from then on.
+      // A real AmbientLight, owned by the scene, not an effect (§12.11).
       place: companion.place,
-      // Reconcile by hand. Nothing should need this; if it does, that is the bug.
+      // Reconcile by hand. Needing this is a bug.
       sync: companion.sync,
       status: companion.status,
-      // Upkeep, both GM-only and both run on their own. By hand for when a diagnosis needs the
-      // report rather than the effect (§12.5.2).
+      // Upkeep, GM-only and automatic; by hand for the report (§12.5.2).
       reap: companion.reap,
       sweep: companion.sweep,
-      // The GM relay every write goes through (§12.5). `declared` must be true, or the server never
-      // bound the channel and emits are discarded in silence.
+      // The GM relay (§12.5). `declared: false` means emits are discarded in silence.
       socket: lightingSocket.status,
 
-      // The management window (§12.10) — what is lit on this scene, and why. Also on the Lighting
-      // scene controls; this is the console route to the same list.
+      // The management window (§12.10): what is lit on this scene, and why.
       window: effectsWindow.open,
       onScene: effectsWindow.status,
       // The token badge (§12.9.2). `fontReady: false` means nothing can draw yet.
       pips: emitterPip.status,
 
-      // Buffs that emit light (§12.7). `status()` lists the records this driver owns on the current
-      // scene — every one of them `emit:<itemId>` — and `reconcile(actor)` runs the comparison by
-      // hand, which is what to reach for when a buff is active and its light is not there.
+      // Buffs that emit light (§12.7). `status()` lists this driver's `emit:<itemId>` records on the
+      // scene; `reconcile(actor)` runs the comparison, for a buff active with no light.
       //
       //   game.pf1Lighting.effects.buffs.status()
       //   game.pf1Lighting.effects.buffs.reconcile(token.actor)
@@ -529,8 +458,7 @@ Hooks.once("ready", () => {
         status: buffDriver.status,
       },
 
-      // The name-keyed light-source table (§12.8). `status().customised: false` means this world
-      // has never saved the editor and still tracks the module's built-ins.
+      // The name-keyed light-source table (§12.8). `customised: false`: still the built-ins.
       //
       //   game.pf1Lighting.effects.items.status()
       //   game.pf1Lighting.effects.items.edit()
@@ -556,11 +484,9 @@ Hooks.once("ready", () => {
       stats: registry.stats,
     },
 
-    // Regions that move the ambient light level (DESIGN.md §10.7). `status()` answers the two
-    // questions this feature generates: whether the behaviour is on offer at all (`declared` is the
-    // module.json half and needs a world relaunch, not an F5), and whether an area can change the
-    // picture — which needs Model global illumination on, §7.0's texture being the only channel by
-    // which anything darkens below global light.
+    // Regions that move the ambient light level (DESIGN.md §10.7). `declared` is the module.json
+    // half (a world relaunch, not an F5); an area changes the picture only with Model global
+    // illumination on (§7.0).
     areas: {
       status: areas.status,
       list: areas.areas,
@@ -577,22 +503,17 @@ Hooks.once("ready", () => {
       config: spillConfig.open,
     },
 
-    // §3.4.1's geometry — geodesic distance, live since 2026-08-28: `spill` above now contours these
-    // fields, so this is the same arithmetic the map is lit by rather than a probe beside it. What it
-    // adds is the ability to see the field the contour was cut from.
+    // §3.4.1's geodesic distance, which `spill` contours: the field the contour was cut from.
     //
     //   game.pf1Lighting.geodesic.draw()                       // the ladder, flat per tier
     //   game.pf1Lighting.geodesic.draw({ mode: "distance" })   // the raw field the contour cuts
-    //   game.pf1Lighting.geodesic.draw({ graze: 0.45 })        // with a cone — not what ships
+    //   game.pf1Lighting.geodesic.draw({ graze: 0.45 })        // with a cone, not what ships
     //   game.pf1Lighting.geodesic.draw({ widths: { bright: 40, normal: 20, dim: 10 } })
     //   game.pf1Lighting.geodesic.clear()
     //
-    // It still marches one aperture at a time where `spill` marches one room, deliberately:
-    // per-window is the right granularity for asking what one window is doing, and the two agree
-    // wherever a room has one window.
+    // Per aperture, where `spill` marches per room; the two agree for a room with one window.
     //
-    // Red is the severed cell-to-cell links. Look there first — a continuous hatch along a wall is
-    // that wall sealed, and a break in the hatch is somewhere light gets through.
+    // Red is the severed cell-to-cell links: a continuous hatch is a sealed wall, a break a leak.
     geodesic: {
       draw: geodesicOverlay.draw,
       compare: geodesicOverlay.compare,
@@ -602,22 +523,20 @@ Hooks.once("ready", () => {
       cellSize: geodesic.cellSize,
     },
 
-    // The read-through cache over `game.settings.get`. `hitRate` well below 1, or `invalidations`
-    // climbing while nobody touches settings, is the failure worth seeing — either turns the cache
-    // into pure overhead, and neither shows up in a timing.
+    // The read-through cache over `game.settings.get`. `hitRate` should be near 1.
     //
     //   game.pf1Lighting.settingsCache()            // hit rate, keys held, invalidations
     //   game.pf1Lighting.settingsCache.invalidate() // drop it; the next read re-fetches
     settingsCache: Object.assign(settingsCache.stats, { invalidate: settingsCache.invalidate }),
 
-    // Whole-scene cell decomposition — the renderer's input (DESIGN.md §6.1)
+    // Whole-scene cell decomposition: the renderer's input (DESIGN.md §6.1)
     field: {
       get: field.get,
       compute: field.compute,
       stats: field.stats,
       explain: field.explain,
       invalidate: field.invalidate,
-      // §9.12: recomputes, and identical re-initialisations the content check absorbed.
+      // §9.12: recomputes, and identical re-initializations the content check absorbed.
       cacheStats: field.cacheStats,
     },
 
@@ -632,92 +551,68 @@ Hooks.once("ready", () => {
       // The model's tiers, painted into Foundry's darkness-level texture (DESIGN.md §7.0).
       // Takes an optional point; defaults to the cursor and reads the level back.
       texture: darknessTexture.status,
-      // Which mesh claims a point, and what the rendered texture says there. The two can disagree —
-      // the JS query is a ring test, the shaders sample the rasterised result.
+      // Which mesh claims a point, and what the rendered texture says there.
       meshAt: darknessTexture.meshAt,
-      // Is this edge hard in the brightness field, or is another layer drawing over it? Hover the
-      // edge and call it: a ramp means the field is smooth and the culprit is elsewhere — a light's
-      // coloration, a darkness source's own disc, the visibility mask — while a step means the blur
-      // is not reaching that boundary.
+      // Is this edge hard in the brightness field, or drawn over it? Hover the edge and call it.
       transect: darknessTexture.transect,
-      // Which layer owns a visible edge, once `transect` has shown the field is smooth. Toggles one
-      // layer's visibility: "coloration", "darkness", "lights", "visibility". No argument restores
-      // everything. Nothing is recomputed, so it leaves no trace.
+      // Which layer owns a visible edge: "coloration", "darkness", "lights", "visibility". No
+      // argument restores everything.
       isolate: darknessTexture.isolate,
-      // The observer-relative half: cells clamped where this observer looks through a
-      // darkness, then painted (DESIGN.md §4.3). `shadows > 0, split: 0` means the umbra is
-      // real and every cell it lands on was already at or below the clamp.
+      // The observer-relative half: cells clamped where this observer looks through a darkness,
+      // then painted (DESIGN.md §4.3).
       paint: tierPaint.stats,
       repaint: () => tierPaint.repaint({ force: true }),
       // The last repaint request, quietly: when, observers seen, skipped as unchanged or not.
       lastRepaint: tierPaint.lastRepaint,
       // The last 40 repaint requests and the select, release, and lighting-refresh events around them.
       repaintLog: tierPaint.repaintLog,
-      // §4.3.1's clamp as a point query — is this point outside every observer's line of sight, and
-      // so drawn Dark whatever the model says is there. `true` where the readout reads Dark.
+      // §4.3.1's clamp as a point query: `true` where unseen ground is drawn Dark.
       unseenAt: tierPaint.unseenAt,
 
       // §3.4's falloffs as one interpolated mesh each (DESIGN.md §7.0 step 5). `ramps` below
-      // `spill.stats().windows` means a window failed to triangulate and is being painted flat;
-      // `sortLevels` proves each mesh landed below the ordinary ground cells, which is what lets the
-      // umbra clamp overpaint it instead of cutting it.
+      // `spill.stats().windows` means a window failed to triangulate.
       gradient: gradient.stats,
       regradient: () => gradient.sync([], { force: true }),
-      // §6.4.3 — the one transition width every brightness boundary fades over.
+      // §6.4.3: the one transition width every brightness boundary fades over.
       transitionWidth: transition.width,
-      // §6.4.4 — is that width delivered by one blur of the field, or by a gradient per region?
-      // Since §6.4.7 it also reports the wall mask: `sharpWalls: true` with `wall.segments: 0` on
-      // a walled scene means every edge reported `light === NONE` and there is nothing to protect.
+      // §6.4.4: the field blur, and the wall mask (§6.4.7). `wall.segments: 0` on a walled scene
+      // means every edge passes light.
       blur: fieldBlur.status,
       cornerBlur: fieldBlur.setCornerPass,
-      // §6.4.7 on its own — the walls the blur stops at, and how wide the barrier lines are drawn.
+      // §6.4.7 on its own: the walls the blur stops at, and how wide the barrier lines are drawn.
       walls: wallMask.status,
-      // §6.4.9 — how many lights' coloration meshes carry which blend. Everything under
-      // `MAX_COLOR` with the switch on; any `SCREEN` means a mesh was built before the patch.
+      // §6.4.9: which blend each coloration mesh carries. Any `SCREEN` with the switch on means a
+      // mesh was built before the patch.
       coloration: colorationBlend.status,
 
-      // §6.2.9 — what each light's zones resolved to, in luminance, against the ladder they should
-      // land on. The one readout answering whether Normal is the same brightness in a dim room as in
-      // a dark one, which the map itself cannot be asked.
+      // §6.2.9: what each light's zones resolved to, in luminance, against the ladder.
       zones: clip.zones,
 
-      // Whether darkness sources are being withheld outside the viewer's vision. `applied: true`
-      // with `enableVisionMasking: false` is a scene with token vision off, and is the one way
-      // this correctly does nothing.
+      // Whether darkness sources are withheld outside the viewer's vision. Inert on a scene with
+      // token vision off.
       darknessMask: darknessMask.status,
 
-      // §6.2.11 — greyscale taken over: Foundry's five desaturation routes zeroed, one pass on
-      // `canvas.environment` in their place. Takes a point (defaults to the cursor) and reports
-      // `pixel`, the rasterised level the filter itself samples there, which separates a wrong
-      // greyscale from a wrong field. Every entry under `routes` should read zero or empty; anything
-      // else is a second thing desaturating.
+      // §6.2.11: the single desaturation pass. Takes a point (defaults to the cursor); `pixel` is
+      // the level the filter samples there. Every entry under `routes` should be zero or empty.
       greyscale: greyscale.status,
 
 
-      // Soft edges on sources — the light-polygon inset and a darkness disc's rim — and whether
-      // Foundry is honouring them. `softEdgesAvailable: false` means the performance mode is below
-      // Medium and the light half does nothing whatever the setting says.
-      //
-      // The ground is a different mechanism entirely since §6.4.4 and is not reported here: one blur
-      // of the whole brightness field, driven by `transitionWidth`. See `render.blur()`.
+      // Soft edges on sources (the light-polygon inset, a darkness disc's rim). `softEdgesAvailable:
+      // false`: performance mode below Medium. The ground is `render.blur()`.
       soften: soften.status,
 
       // Every gate between a darkness source and its animation reaching the screen, plus the
-      // observer's senses. Written for a report that two senses taking the same code path behaved
-      // differently — run it with each token selected and compare; the field that differs is the
-      // answer.
+      // observer's senses. Compare it across selected tokens.
       darknessGates: probe.darknessGates,
 
 
-      // A/B for a hard-rimmed darkness disc on an otherwise soft map. Every region darker than Dim
-      // also gets an `ERASE` mesh in the visibility mask, whose boundary is binary and sits in a
-      // different container from the brightness, so §6.4.1's blur cannot reach it. Turn it off and
-      // repaint: if the rim softens, that boundary is the cause.
+      // A/B for a hard-rimmed darkness disc: turn off the global-light `ERASE` and repaint. If the
+      // rim softens, that boundary is the cause.
       //
       //   game.pf1Lighting.render.noErase(true)    // then look
       //   game.pf1Lighting.render.noErase(false)   // put it back
       //
-      // Not a setting: with it off, a darkness on a globally-lit map stops being dark.
+      // Not a setting: with it off, a darkness on a globally lit map stops being dark.
       noErase: (off = true) => {
         darknessTexture.setEraseDisabled(off);
         tierPaint.repaint({ force: true });
@@ -726,17 +621,14 @@ Hooks.once("ready", () => {
         return darknessTexture.isEraseDisabled();
       },
 
-      // Tier → darkness level, retunable against a live scene. The one number set in §7.0
-      // that can only be settled by looking at a map:
+      // Tier → darkness level, retunable against a live scene (§7.0):
       //
-      //   game.pf1Lighting.render.levels("bands")   // tier ceilings — dark scenes stay dark
+      //   game.pf1Lighting.render.levels("bands")   // tier ceilings: dark scenes stay dark
       //   game.pf1Lighting.render.levels("even")    // Supernatural Dark gets its own level
       //   game.pf1Lighting.render.levels(null)      // back to the four saved settings
       //
-      // Rebuilds immediately and persists nothing — for trying a table against a real map. The four
-      // `tierLevel*` world settings are the stored answer (§10.5), and `null` here reloads them, so
-      // an experiment is always one call from being undone. Changing any of those settings also
-      // overwrites whatever was tried here.
+      // Rebuilds immediately and persists nothing. The four `tierLevel*` world settings are the
+      // stored answer (§10.5); `null` reloads them, as does changing one.
       levels: (next) => {
         const table = next == null ? levels.applyTierTable() : levels.setDarknessTable(next);
         // The light weights are solved from the table, so they move with it.
@@ -749,16 +641,14 @@ Hooks.once("ready", () => {
       presets: () => levels.DARKNESS_PRESETS,
 
       // Which scenes carry a light-level tier, and whether their stored darkness still matches it.
-      // `matches: false` on a scene that is not `locked` means the sync did not run, usually because
-      // this client was not the active GM when the setting changed.
+      // `matches: false` on an unlocked scene: the sync did not run (usually no active GM here).
       scenes: sceneConfig.status,
       resyncScenes: sceneConfig.syncAllScenes,
       // What the four lighting-control buttons do, callable from a macro:
       // `game.pf1Lighting.render.setSceneTier(2)` for Dim. Tier values are in `TIER`.
       setSceneTier: sceneConfig.setSceneTier,
 
-      // The same pair for lights' activation ranges (§10.4.1), which are derived from the tier
-      // table in exactly the same way and go stale in exactly the same circumstances.
+      // The same pair for lights' activation ranges (§10.4.1), derived from the tier table alike.
       lights: lightConfig.status,
       resyncLights: lightConfig.syncAllLights,
 
@@ -768,17 +658,11 @@ Hooks.once("ready", () => {
 
     // Debug overlay drawing the field's cells on the canvas
     overlay: {
-      // The brightness map — the ground regions and tiers the renderer draws from. Every boundary
-      // here is a real one in the model; a transition on screen that is not on a line in this
-      // overlay was invented by the renderer.
+      // The brightness map: the ground regions and tiers the renderer draws from. A transition on
+      // screen not on a line here was invented by the renderer.
       levels: cellOverlay.levels,
-      // The field's own cell decomposition, as against `levels()` above, which shows what the
-      // renderer painted. Comparing the two separates a model fault from a drawing one — a tier
-      // present here and absent there was lost between the field and the picture.
-      //
-      // Same signature as `levels` above: bare call toggles, `draw(true)` / `draw(false)` are
-      // explicit. It is a persisted setting underneath, unlike `levels()`, which is why calling it
-      // with the setting off used to draw nothing and return nothing.
+      // The field's own cells, against what `levels()` shows painted: a model fault or a drawing one.
+      // A bare call toggles; `draw(true)` / `draw(false)` are explicit. A persisted setting.
       draw: cellOverlay.show,
       clear: cellOverlay.clear,
       toggle: cellOverlay.toggle,
@@ -798,7 +682,7 @@ Hooks.once("ready", () => {
       subdivide: subdivide.run,
       emitterPaths: subdivide.emitterPaths,
       suppressorPaths: subdivide.suppressorPaths,
-      // §7.0 spike — can the darkness-level texture carry the five tiers?
+      // §7.0 spike: can the darkness-level texture carry the five tiers?
       darknessBands: darknessLevel.bands,
       darknessPaint: darknessLevel.paint,
       darknessClear: darknessLevel.clear,
@@ -811,7 +695,7 @@ Hooks.once("ready", () => {
       reinitialise: suppression.reinitialiseSources,
     },
 
-    // Vision as perception — what a creature can see, given the light level (§4.8)
+    // Vision as perception: what a creature can see, given the light level (§4.8)
     perception: {
       isEnabled: perception.isPerceptionEnabled,
       tierAt: perception.perceivedTier,
@@ -821,15 +705,13 @@ Hooks.once("ready", () => {
       refresh: perception.refresh,
       blinds: blindness.modelBlinds,
       darkSightRange: perception.darkSightRange,
-      // The tier as the current view sees it — `max` over active observers per §5.3, or null in
-      // god's eye. What the readout reports.
+      // The tier as the current view sees it: `max` over active observers (§5.3), null in god's eye.
       viewerTier: perception.viewerTier,
     },
 
     // Low-light vision (DESIGN.md §4.4). The radius half is still PF1's, guarded here against
     // enlarging darkness (§4.4/§4.4a) and against shrinking light (§4.4b); `status()` is the ambient
-    // half (§4.4c) and answers the only question it generates — whether PF1 considers the multiplier
-    // in play for this client right now, and which of its three globals decided that.
+    // half (§4.4c): whether PF1 considers the multiplier in play for this client, and why.
     //
     //   game.pf1Lighting.lowLight.status()
     lowLight: {
@@ -891,11 +773,10 @@ Hooks.once("ready", () => {
       perception: probe.perception,
       // What is *painting* at a point, as against what the model says is there (§7.0)
       paintersAt: probe.paintersAt,
-      // Which of `field()`'s cells cover a point — the picture's answer, next to
-      // `evaluate()`'s. `at()` reports both and marks the point it sampled.
+      // Which of `field()`'s cells cover a point: the picture's answer, next to `evaluate()`'s.
       cellsAt: probe.cellsAt,
-      // Which of Foundry's reveal paths is painting a point for each observer — the readout for
-      // wrong-colour or wrong-brightness terrain, as against a wrong tier.
+      // Which of Foundry's reveal paths is painting a point for each observer: for wrong-color or
+      // wrong-brightness terrain, as against a wrong tier.
       reveals: probe.reveals,
       mark: probe.mark,
       clearMark: probe.clearMark,

@@ -6,51 +6,32 @@
  * ## Why one writer
  *
  * `pf1.item.toggle` is fired from `_onUpdate` and `_onDelete`, so it runs on every connected
- * client. Left alone, a five-player table would issue five identical writes against one document and
- * the record array would lose whichever landed second — `reference_hook_flag_lost_update`'s failure,
- * exactly. A player can legitimately write their own token's flags (a `TokenDocument`'s ownership is
- * its actor's, `common/documents/token.mjs:977-979`), and that is precisely the path not taken: the
- * moment a second writer exists the array is unsafe.
+ * client. With every client writing, the record array would lose whichever write landed second. A
+ * player may write their own token's flags (`common/documents/token.mjs:977-979`); that path is not
+ * taken, because a second writer makes the array unsafe. One writer also puts §12.4's resolution in
+ * one place.
  *
- * It also puts §12.4's resolution in one place. What ends up on a document is never a function of who
- * happened to trigger it.
+ * ## Two operations
  *
- * ## Two operations, and why that is not a per-feature handler
+ * `apply` and `clear` are the only mutations §12 has: every trigger in §12.7 reduces to one of the
+ * two, so they are generic primitives, not per-feature handlers. A generic document-update primitive
+ * would let any client hand the GM an arbitrary update, and move record resolution to the callers.
  *
- * `feedback_gm_socket_design` says handlers must be generic primitives rather than one per feature,
- * and this obeys it rather than making an exception. `apply` and `clear` are the *only* mutations
- * §12 has: every trigger in §12.7 — a buff toggling, a lantern being lit, a spell used on a target,
- * an API call, the HUD button — reduces to one of the two. Adding a third handler for any of them
- * would be the sprawl that rule exists to prevent.
+ * ## The relay is not an authorization bypass
  *
- * A generic *document-update* primitive was considered and is worse on both counts: it would let any
- * client hand the GM an arbitrary update to execute, and it would move record resolution back out to
- * the callers, which is the thing one writer exists to prevent.
+ * Every operation checks the **sender's** ownership of the anchor, on the GM's side, against the
+ * `senderId` Foundry appends itself (`dist/server/sockets.mjs`, `handleCustomSocket`). A client-side
+ * check runs first for a prompt response, but it is advisory; this one decides.
  *
- * ## The relay is not an authorisation bypass
- *
- * Corrected 2026-08-30, having first been built the other way round. A relay exists so that one
- * client *writes*, not so that any client may write *anything*: the GM performs the update, and it
- * still has to be an update the requester was entitled to ask for.
- *
- * So every operation checks the **sender's** ownership of the anchor, on the GM's side, against the
- * `senderId` Foundry appends itself (`dist/server/sockets.mjs`, `handleCustomSocket`) rather than
- * anything the message claims. A client-side check runs first for a prompt response, but it is
- * advisory; this one decides.
- *
- * What that leaves out is deliberate and has its own answer. An effect on a token the player does
- * **not** own — *darkness* cast on an enemy's weapon, on a trap, on a vehicle — is not a silent
- * write, it is a **request the GM acts on**, in the shape this world already uses for buff delivery:
- * the player's card carries a button and the GM presses it. That flow belongs with §12.7's on-use
- * targeting, which is where the button would live; until then such a request is refused with a
- * message saying so, rather than quietly succeeding.
+ * An effect on a token the player does **not** own (*darkness* on an enemy's weapon, a trap, a
+ * vehicle) belongs to a GM-approved request, with §12.7's on-use targeting. Until then it is refused
+ * with a message.
  *
  * ## The operation is sent, never the result
  *
  * A request says *add this record* or *remove what matches this*, and the GM computes the new array
- * from **its own** view of the document. Sending a finished array instead would embed the sender's
- * possibly-stale copy, and two clients acting in the same moment would each overwrite the other's
- * addition with a list that never contained it. The whole point is that one client reads and writes.
+ * from **its own** view of the document. A finished array would embed the sender's possibly stale
+ * copy.
  */
 
 import { MODULE_ID } from "./constants.mjs";
@@ -73,9 +54,8 @@ const pending = new Map();
  *
  * @remarks
  * One writer is not on its own enough: two requests for the same token arriving in the same tick
- * would both read the document before either wrote it. Serialising per anchor — rather than
- * globally — keeps two unrelated tokens from waiting on each other, which matters when a
- * six-second time advance expires four buffs at once.
+ * would both read the document before either wrote it. Per anchor, so unrelated tokens do not wait
+ * on each other.
  */
 const queues = new Map();
 
@@ -86,8 +66,7 @@ function enqueue(key, task) {
   // The stored link swallows rejections, so a failure surfaces to its own caller and nowhere else.
   const link = next.catch(() => {});
   queues.set(key, link);
-  // Drop the entry once nothing has queued behind it, or a long session accumulates one per anchor
-  // ever touched. Identity check, so a later request that reset the tail is left alone.
+  // Drop the entry once nothing queued behind it; the identity check spares a newer tail.
   link.then(() => {
     if (queues.get(key) === link) queues.delete(key);
   });
@@ -108,8 +87,7 @@ export function register(op, handler) {
  * Perform an operation as the active GM, from wherever it was asked for.
  *
  * @remarks
- * Runs inline when this client *is* the active GM — the common case at this table, and it keeps a
- * console call synchronous in spirit and free of a socket round trip it does not need.
+ * Runs inline when this client *is* the active GM.
  *
  * @param {string} op
  * @param {object} payload - Must carry `anchorUuid`; it is the queue key
@@ -121,8 +99,7 @@ export async function request(op, payload = {}) {
   if (isWriter()) return run(op, payload, game.user.id);
 
   if (!game.users?.activeGM) {
-    // The honest answer, and the one consequence of one-writer worth stating out loud: with no GM
-    // connected, nothing happens rather than something half-happening.
+    // With no GM connected, nothing happens rather than something half-happening.
     ui.notifications?.warn(
       game.i18n?.localize?.("PF1LIGHTING.Socket.NoGM") ?? "No GM is connected, so the lighting change was not made."
     );
@@ -140,7 +117,7 @@ export async function request(op, payload = {}) {
   });
 }
 
-/** Run a handler, serialised against everything else touching the same anchor. */
+/** Run a handler, serialized against everything else touching the same anchor. */
 function run(op, payload, senderId) {
   const key = payload?.anchorUuid ?? "*";
   return enqueue(key, () => handlers.get(op)(payload, senderId));
@@ -154,17 +131,13 @@ function run(op, payload, senderId) {
  *   (`dist/server/sockets.mjs`, `handleCustomSocket`), so a client cannot claim to be someone else.
  */
 async function onMessage(message, senderId) {
-  // Every path is wrapped, because socket.io does not await this handler and does not catch it: an
-  // `async` listener that throws becomes an unhandled promise rejection with no attribution to the
-  // module that caused it. The inner `try` reports a *handler* failing, which is a normal outcome
-  // reported back over the wire; this one is for the frame around it — `isWriter` before `game.users`
-  // exists, an `emit` on a torn-down socket, a malformed message from a future version.
+  // socket.io neither awaits nor catches this handler. The inner `try` reports a handler failing
+  // back over the wire; this one catches the frame around it.
   try {
     if (!message || typeof message !== "object") return;
 
     if (message.type === "request") {
-      // Every client receives it; only one acts. `isWriter` is `activeGM.isSelf`, so exactly one
-      // client answers true even with several GMs connected.
+      // Every client receives it; only `activeGM.isSelf` acts.
       if (!isWriter()) return;
       if (!handlers.has(message.op)) return;
 
@@ -182,7 +155,7 @@ async function onMessage(message, senderId) {
 
     if (message.type === "response") {
       const entry = pending.get(message.id);
-      // Not ours. Every client sees every response, so this is the ordinary case.
+      // Not ours: every client sees every response.
       if (!entry) return;
       pending.delete(message.id);
       clearTimeout(entry.timer);

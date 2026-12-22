@@ -1,5 +1,5 @@
 /**
- * Vertical slice, step 1 — document-less synthetic light sources with injected
+ * Vertical slice, step 1: document-less synthetic light sources with injected
  * polygons. DESIGN.md §8.1 and §6.5.
  *
  * Everything in §6.5 was verified by reading v13 source, never by running it. This file turns that
@@ -17,7 +17,7 @@
 
 import { MODULE_ID, SYNTHETIC_MARK } from "../constants.mjs";
 
-/** Live synthetic sources, keyed by sourceId, so they survive re-initialisation. */
+/** Live synthetic sources, keyed by sourceId, so they survive re-initialization. */
 const registry = new Map();
 
 let SyntheticLightSource = null;
@@ -25,8 +25,8 @@ let SyntheticLightSource = null;
 /**
  * Build the synthetic source class.
  *
- * Deferred until first use because `CONFIG.Canvas.lightSourceClass` is not final until `canvasInit`
- * — PF1 and `limits` both mix over it. Extending whatever is installed at that moment lands on top
+ * Deferred until first use because `CONFIG.Canvas.lightSourceClass` is not final until `canvasInit`:
+ * PF1 and `limits` both mix over it. Extending whatever is installed at that moment lands on top
  * of them rather than beside them.
  *
  * @returns {typeof foundry.canvas.sources.PointLightSource}
@@ -37,7 +37,7 @@ function getSyntheticClass() {
   const Base = CONFIG.Canvas.lightSourceClass;
 
   SyntheticLightSource = class extends Base {
-    /** @see SYNTHETIC_MARK — lets other code skip these sources. */
+    /** @see SYNTHETIC_MARK: lets other code skip these sources. */
     [SYNTHETIC_MARK] = true;
 
     /** Optional PIXI shape the swept polygon is narrowed to. */
@@ -52,9 +52,9 @@ function getSyntheticClass() {
     /**
      * Whether this source gets Foundry's soft-edge treatment.
      *
-     * Defaults off for synthetic sources. Measured 2026-08-21 (DESIGN.md §9.5): once source
-     * construction is pooled away, `PolygonMesher`'s Clipper offsetting passes —
-     * `ceil(|EDGE_OFFSET| / 3)` per source — become the dominant remaining cost, worth ~3.9×.
+     * Defaults off for synthetic sources (DESIGN.md §9.5): once source construction is pooled away,
+     * `PolygonMesher`'s Clipper offsetting passes (`ceil(|EDGE_OFFSET| / 3)` per source) become the
+     * dominant remaining cost, worth ~3.9×.
      *
      * Costs nothing here: soft edges only matter on real light sources, where a wall-cut shadow
      * edge is visible. Synthetic tier fills have deliberately hard boundaries (§6.2).
@@ -81,13 +81,13 @@ function getSyntheticClass() {
     /**
      * Build the source shape from a supplied polygon without running a wall sweep.
      *
-     * DESIGN.md §9.3 — the sweep is essentially the entire cost of creating a source on a
+     * DESIGN.md §9.3: the sweep is essentially the entire cost of creating a source on a
      * wall-heavy scene (~0.63-0.83 ms vs ~0.12 ms on an empty one). Synthetic fills never need it:
      * their polygon comes from the subdivision, itself derived from already-swept source shapes, so
      * wall occlusion is baked in. Sweeping again re-derives that and discards most of it.
      *
      * `PointSourcePolygon.create()` is `new → initialize() → compute()`
-     * (source-polygon.mjs:76-81), and only `compute()` sweeps — so run everything except that, then
+     * (source-polygon.mjs:76-81), and only `compute()` sweeps, so run everything except that, then
      * supply the points.
      */
     #buildDirectShape() {
@@ -123,7 +123,7 @@ function getSyntheticClass() {
  * @param {PIXI.Polygon|PIXI.Circle|PIXI.Rectangle} [options.constrainTo] - Sweep, then
  *   narrow the result to this shape
  * @param {PIXI.Polygon} [options.polygon] - Use this polygon directly and skip the wall sweep
- *   entirely. Mutually exclusive with `constrainTo`, and far cheaper — see DESIGN.md §9.3
+ *   entirely. Mutually exclusive with `constrainTo`, and far cheaper (DESIGN.md §9.3)
  * @param {boolean} [options.redraw=true] - Ask Foundry to refresh lighting afterwards. Pass false
  *   when spawning in bulk and refresh once at the end, or the perception queue dominates any
  *   timing taken around this call.
@@ -181,7 +181,7 @@ export function spawn({
 }
 
 /**
- * A regular polygon centred on a point — a cheap stand-in for a subdivision cell when testing the
+ * A regular polygon centered on a point: a cheap stand-in for a subdivision cell when testing the
  * no-sweep path.
  *
  * @param {number} x

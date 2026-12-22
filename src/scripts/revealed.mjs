@@ -2,7 +2,7 @@
  * Revealed regions: other code names areas an observer is shown beyond its `los`. DESIGN.md §4.3.3.
  *
  * The mirror of `withheld.mjs`. astora-mod's tile reveals are the first provider: the part of a
- * raised tile seen over a wall that wall-height's flat sweep stops at. The rings are drawn into the
+ * raised tile seen over a wall that the planar sweep stops at. The rings are drawn into the
  * observer's light-perception and sight `.preview` graphics (`vision/umbra-mask.mjs`), so light still
  * decides what shows, and fog never explores them, since its commit hides the preview graphics.
  * Paint stops painting them as unseen ground (`render/paint.mjs`).

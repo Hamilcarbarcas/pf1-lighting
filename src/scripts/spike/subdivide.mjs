@@ -1,5 +1,5 @@
 /**
- * Subdivision measurement — DESIGN.md §6.1, §6.2, §9.1.
+ * Subdivision measurement. DESIGN.md §6.1, §6.2, §9.1.
  *
  * The last unmeasured piece of the renderer. Every churn measurement (§9.2-9.5) timed source
  * construction; none touched the polygon boolean algebra deciding which source applies where. That
@@ -8,10 +8,10 @@
  * §6.2 says cuts come from suppressor and umbra geometry only, never tier boundaries. With `U` =
  * union of suppressors and `S_k` = one suppressor band, the cells are:
  *
- *   1. `E \ U`      per emitter — the unsuppressed part, rendered by clipping the real source so
+ *   1. `E \ U`      per emitter: the unsuppressed part, rendered by clipping the real source so
  *                   its falloff and animation survive (§6.1 step 2).
- *   2. `E ∩ S_k`    per emitter per band — the reduced-tier part.
- *   3. `U \ ∪E`     one cell — Supernatural Dark fill, a synthetic source (§6.1 step 3).
+ *   2. `E ∩ S_k`    per emitter per band: the reduced-tier part.
+ *   3. `U \ ∪E`     one cell: Supernatural Dark fill, a synthetic source (§6.1 step 3).
  *
  * Cell 3 is the one to watch. It needs a union of every emitter polygon on the scene, and those are
  * swept polygons with real vertex counts rather than circles.
@@ -23,7 +23,7 @@
  * so the convenience wrapper is unusable here and everything below goes through `ClipperLib`
  * directly. The harness counts extra paths to record how often it would have mattered.
  *
- * Annular cells: a suppressor sitting wholly inside an emitter makes `E \ S` an annulus — two paths,
+ * Annular cells: a suppressor sitting wholly inside an emitter makes `E \ S` an annulus: two paths,
  * the inner one a hole. A source shape cannot express that, `PolygonMesher` taking a single flat
  * ring (`polygon-mesher.mjs:23`) and generating holes only internally during offsetting. Leaving `E`
  * whole does not dodge it either, since `MAX_COLOR` would let the bright ring win over the
@@ -59,7 +59,7 @@ function toPath(poly) {
 /**
  * Run one boolean op over path arrays, returning all solution paths.
  *
- * The reason `intersectPolygon` is unusable here — see the file header.
+ * The reason `intersectPolygon` is unusable here: see the file header.
  *
  * @param {ClipperLib.IntPoint[][]} subject
  * @param {ClipperLib.IntPoint[][]} clip
@@ -221,9 +221,8 @@ function subdivide({ emitters, suppressors, bands, filter }) {
   let pairsTested = 0;
   let pairsClipped = 0;
 
-  // Measured 2026-08-21: every Clipper op on these polygons costs ~0.055 ms regardless of what is
-  // clipped against what. So op count is the cost model, and every optimisation here is an op-count
-  // reduction. Reported so the model can be checked as the inputs change.
+  // Every Clipper op on these polygons costs ~0.055 ms regardless of what is clipped against what,
+  // so op count is the cost model, and every optimization here is an op-count reduction. Reported so the model can be checked as the inputs change.
   opCount = 0;
 
   // --- Union the suppressors. Small N; expected cheap, measured anyway. ---
@@ -281,7 +280,7 @@ function subdivide({ emitters, suppressors, bands, filter }) {
     overlapping.push(emitter);
     pairsClipped++;
 
-    // Cell 1 — the unsuppressed remainder.
+    // Cell 1: the unsuppressed remainder.
     const remainder = t("difference", () => boolOp([emitter], union, CT().ctDifference));
     const cls = classify(remainder);
     if (cls.paths) {
@@ -291,7 +290,7 @@ function subdivide({ emitters, suppressors, bands, filter }) {
       outVertices += vertexCount(remainder);
     }
 
-    // Cell 2 — one per band. Intersections are two thirds of all ops, so the count lives here: bands
+    // Cell 2: one per band. Intersections are two thirds of all ops, so the count lives here: bands
     // are concentric, and an emitter clipping the outer one very often misses the inner.
     for (let b = 0; b < bandPaths.length; b++) {
       const band = bandPaths[b];
@@ -306,7 +305,7 @@ function subdivide({ emitters, suppressors, bands, filter }) {
     }
   }
 
-  // --- Cell 3 — the Supernatural Dark fill. The suspected hot spot. ---
+  // --- Cell 3: the Supernatural Dark fill. The suspected hot spot. ---
   const fillInputs = filter === "none" ? emitters : overlapping;
   const emitterUnion = t("unionEmitters", () => unionAll(fillInputs));
   const fill = t("fillDifference", () =>
@@ -329,8 +328,7 @@ const stats = (samples) => {
   const sum = sorted.reduce((a, b) => a + b, 0);
   return {
     min: +sorted[0].toFixed(2),
-    // Median, not mean: one GC spike inverted a ranking in the churn harness and produced a wrong
-    // headline. Same guard here.
+    // Median, not mean: one GC spike inverts a ranking.
     median: +sorted[Math.floor(sorted.length / 2)].toFixed(2),
     max: +sorted[sorted.length - 1].toFixed(2),
     mean: +(sum / sorted.length).toFixed(2),
@@ -353,15 +351,13 @@ const stats = (samples) => {
  *
  * @param {object} [options]
  * @param {number} [options.iterations=20]
- * @param {number} [options.warmup=5] - Untimed iterations before each mode. Measured 2026-08-21:
- *   without this, whichever mode runs first absorbs the JIT warm-up for the rest, and a second
- *   invocation in the same page session came in 1.9× faster than the first on byte-identical
- *   geometry. That swing was larger than every difference between modes.
+ * @param {number} [options.warmup=5] - Untimed iterations before each mode. Without them, whichever
+ *   mode runs first absorbs the JIT warm-up, a swing larger than every difference between modes.
  * @param {number} [options.suppressors=2] - Generated only if the scene has no real ones
  * @param {number} [options.bands=2] - §3.3.1
  * @param {number} [options.vertices=24] - Ring density for generated suppressors
  * @param {number} [options.radius=4] - Generated suppressor radius, in grid squares. A deeper
- *   darkness is 60 ft — 12 squares on a 5 ft grid — and a large suppressor overlapping most of the
+ *   darkness is 60 ft (12 squares on a 5 ft grid), and a large suppressor overlapping most of the
  *   scene's lights is the worst case, so measure there too.
  * @param {("naive"|"filtered"|"tight")[]} [options.modes]
  * @returns {object|null} Timing summary, also printed
@@ -483,8 +479,7 @@ export function run({
         `PF1 Lighting | ${r.mode} is ${factor}× faster than naive (by median), ` +
           `on ${opFactor}× fewer ops`
       );
-      // A pre-filter may only remove work, never geometry. Faster with fewer cells is a correctness
-      // bug wearing an optimisation's clothes.
+      // A pre-filter may only remove work, never geometry.
       if (r.cells !== base.cells) {
         console.error(
           `PF1 Lighting | WARNING — ${r.mode} produced ${r.cells} cells vs naive's ` +

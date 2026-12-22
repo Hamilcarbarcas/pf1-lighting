@@ -1,19 +1,15 @@
 /**
  * Shared polygon primitives.
  *
- * Extracted when umbra (§4.3) became the second consumer of Clipper. `field.mjs` keeps its own
- * copies of the boolean operations deliberately: its `boolOp` increments a per-compute `opCount`
- * that the subdivision benchmarks read (§9.6), and threading that counter through a shared helper
- * would put instrumentation on every call path to serve one caller. What is shared here is the
- * part that must not diverge — the scaling factor and the conversions either side of it.
+ * `field.mjs` keeps its own boolean operations, whose `boolOp` counts ops for the subdivision
+ * benchmarks (§9.6). Shared here is what must not diverge: the scale and the conversions.
  */
 
 /**
  * Clipper works in integers, so coordinates are scaled before and after.
  *
- * Core uses 100 wherever it touches Clipper (`common/constants.mjs:2146`). Matching it is not
- * cosmetic: a path produced at one scale and consumed at another is off by a factor of 100, which
- * presents as a vanished polygon rather than a unit error.
+ * Core uses 100 wherever it touches Clipper (`common/constants.mjs:2146`). A mismatch presents as a
+ * vanished polygon.
  */
 export const CLIPPER_SCALE = 100;
 
@@ -21,11 +17,9 @@ export const CLIPPER_SCALE = 100;
  * A number that changes only when a source's shape **points** change. DESIGN.md §9.13.
  *
  * @remarks
- * A source's `shape` is a new object on every `initialize`, and the renderer re-initialises every
- * light whose clip it changes. Caches keyed on the object therefore missed for every clipped light
- * every frame, which handed the renderer new clip pieces, which re-initialised the lights again: a
- * loop that cost a moving torch ~45 ms a frame across the field, the renderer and the light ramps.
- * Comparing the points instead breaks it: an identical re-sweep keeps its version.
+ * A source's `shape` is a new object on every `initialize`, and the renderer re-initializes every
+ * light whose clip it changes, so a cache keyed on the object would loop. An identical re-sweep keeps
+ * its version.
  *
  * @param {object} source
  * @returns {number} 0 for a source with no shape
@@ -162,7 +156,7 @@ export function intersection(subject, clip) {
   return solution;
 }
 
-/** Union of every path. One path in, one path out — no Clipper call. */
+/** Union of every path. One path in, one path out, with no Clipper call. */
 export function union(paths) {
   if (!paths?.length) return [];
   if (paths.length === 1) return [paths[0]];
@@ -183,21 +177,15 @@ export function union(paths) {
  *
  * @remarks
  * A Clipper solution is a flat list marking holes only by reversed winding, but meshing a region
- * needs them attached to the right outer ring — `earcut` takes one outer plus its holes, not a
- * soup. {@link splitRings} answers which is which; this answers which belongs to which.
+ * needs them attached to the right outer ring: `earcut` takes one outer plus its holes. {@link splitRings} answers which is which; this answers which belongs to which.
  *
  * With more than one outer, each hole goes to exactly one: the **smallest** outer that is larger than
  * the hole and contains a point strictly inside it. Larger, because a hole's ring can enclose an
  * island (the outer that lies inside the hole), whose area is then smaller than the hole's; the
- * hole's own parent always encloses it, so is always larger. The single-outer case (a scene rect with a hole per darkness) is both the
- * common one and free.
+ * hole's own parent always encloses it, so is always larger. The single-outer case (a scene rect
+ * with a hole per darkness) is the common one, and free.
  *
- * The first build tested the hole's first vertex against every outer and kept every match, which
- * failed two ways (found 2026-10-08 as umbras flashing visible while a token moved): Clipper lets a
- * hole touch its outer at a vertex, so the first vertex can sit on the boundary where `contains` is
- * either answer; and an island inside a hole (a town inside the ring-shaped umbra of its own
- * perimeter wall) put the island's holes on the enclosing outer as well, nesting holes inside a hole,
- * which `earcut` triangulates into stray triangles.
+ * The test point is interior ({@link interiorPoint}): Clipper lets a hole touch its outer at a vertex.
  *
  * @param {PIXI.Polygon[]} polygons
  * @returns {{outer: PIXI.Polygon, holes: PIXI.Polygon[]}[]}
@@ -296,13 +284,8 @@ export function splitRings(polygons) {
  * Is a point inside this region?
  *
  * @remarks
- * Even-odd across every ring, not "inside any". Clipper results routinely contain holes —
- * subtracting a darkness bubble from an observer's line of sight leaves the bubble as a reversed
- * ring — and treating each ring as a separate solid reports a point in the hole as inside the
- * region, which is backwards: the hole is the part that was removed.
- *
- * Counting crossings handles nesting to any depth without knowing which ring is which, so it stays
- * correct for a hole inside a hole.
+ * Even-odd across every ring, not "inside any": a hole is the part removed. Counting crossings
+ * handles nesting to any depth without knowing which ring is which.
  *
  * @param {PIXI.Polygon[]} polygons
  * @param {{x: number, y: number}} point

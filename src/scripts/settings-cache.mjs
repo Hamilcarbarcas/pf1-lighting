@@ -1,18 +1,12 @@
 /**
  * A read-through cache over `game.settings.get`. DESIGN.md §9.8.1.
  *
- * `game.settings.get` is not a property read. A world-scoped read goes `ClientSettings#get` →
- * `WorldSettings#getSetting`, which is a linear scan over every Setting document in the world,
- * allocating a template string and a closure per call
- * (`client/documents/collections/world-settings.mjs:35`). Measured 2026-08-28 at 14.7 µs per call.
+ * `game.settings.get` is not a property read: a world-scoped read is a linear scan over every
+ * Setting document, allocating per call (`client/documents/collections/world-settings.mjs:35`).
+ * Detection-mode `_testPoint` and `testInsideLight` read settings per test point, thousands of times
+ * per visibility refresh.
  *
- * Harmless at the rates a settings read is designed for, ruinous here. Every detection-mode
- * `_testPoint` asks `isPerceptionEnabled()` (two reads) and the patched `testInsideLight` asks
- * again, so one visibility refresh over ~1,000 test points made ~4,150 reads, about 61 ms. A drag
- * profile counted 723,202 reads, p95 frame 81 ms with ~90 ms clusters one per refresh — the single
- * largest cost in the module, larger than the whole paint pass.
- *
- * Invalidation takes every route a value can change by rather than trusting one:
+ * Invalidation takes every route a value can change by:
  *
  * | Route | Hook |
  * | --- | --- |
@@ -21,21 +15,15 @@
  * | client setting written | `clientSettingChanged` |
  *
  * World-scope writes go through `Setting#update` or `Setting.create` (`#setWorld`), so the document
- * hooks fire for a change made on any client — that is what carries a GM's toggle to a player's
- * cache. Client-scope writes never touch a document and fire `clientSettingChanged` instead
- * (`client-settings.mjs:321`). Between them, no write escapes.
+ * hooks fire for a change made on any client. Client-scope writes fire `clientSettingChanged`
+ * instead (`client-settings.mjs:321`).
  *
- * Invalidation is wholesale, not per key: a few dozen entries, and a settings change is a
- * human-scale event. Partial invalidation would buy nothing and would have to be right about which
- * key a hook names.
+ * Invalidation is wholesale: a few dozen entries, and a settings change is a human-scale event.
  *
- * Booleans and numbers only. Object-valued settings — the preset table, the spill config — would
- * be handed out by reference, and a mutating caller would corrupt every later reader and the
- * stored value. Those keep using `game.settings.get`; none is on a hot path. {@link read} does not
- * enforce this — it is a rule about call sites.
+ * Booleans and numbers only, by convention at call sites: an object-valued setting would be handed
+ * out by reference for a caller to mutate. Those keep using `game.settings.get`, off the hot path.
  *
- * A miss caused by a throw is not cached. Reads happen during `init` before every setting is
- * registered, and caching the fallback would pin the wrong value for the session.
+ * A miss caused by a throw is not cached: reads during `init` precede registration.
  */
 
 import { MODULE_ID } from "./constants.mjs";
@@ -63,7 +51,7 @@ export function read(key, fallback) {
   try {
     value = game.settings.get(MODULE_ID, key);
   } catch {
-    // Pre-registration. Answer, but do not remember — see the header.
+    // Pre-registration: answer, but do not remember.
     return fallback;
   }
   misses++;
@@ -86,15 +74,14 @@ export function number(key, fallback) {
   return Number.isFinite(value) ? value : fallback;
 }
 
-/** Drop everything. Safe at any time — the next read re-fetches. */
+/** Drop everything. Safe at any time: the next read re-fetches. */
 export function invalidate() {
   if (cache.size) invalidations++;
   cache.clear();
 }
 
 export function registerHooks() {
-  // Both document routes plus the client one — see the header table. No write escapes, and a
-  // wholesale clear costs one re-read per key.
+  // Both document routes plus the client one (the header table).
   Hooks.on("updateSetting", invalidate);
   Hooks.on("createSetting", invalidate);
   Hooks.on("clientSettingChanged", invalidate);
@@ -112,9 +99,8 @@ const WRAPPED = Symbol("pf1-lighting.settingsCache.wrapped");
  * All three write routes call `onChange` BEFORE the hook this cache listens on:
  * `Setting#_onUpdate`/`_onCreate` run it inside the document's own handler, ahead of
  * `updateSetting`/`createSetting` (`documents/setting.mjs:41,50`), and a client write calls it one
- * line ahead of `clientSettingChanged` (`helpers/client-settings.mjs:320-321`). So an `onChange`
- * that re-syncs from a cached read applies the PREVIOUS value, and a toggle appears to take effect
- * one press late.
+ * line ahead of `clientSettingChanged` (`helpers/client-settings.mjs:320-321`). Otherwise an `onChange`
+ * reading the cache applies the PREVIOUS value.
  *
  * Wrapped in place on the registered config, which is what both `Setting#config` and the client
  * route read at call time. Module namespace only.
@@ -137,9 +123,8 @@ function wrapOnChange() {
  * Debug readout.
  *
  * @remarks
- * `hitRate` near 1 is the point. `invalidations` climbing while nobody touches settings means
- * something is writing one on a loop, turning the cache into pure overhead — the failure worth
- * seeing, and invisible in the timings alone.
+ * `hitRate` should be near 1. `invalidations` climbing while nobody touches settings means
+ * something writes one on a loop.
  */
 export function stats() {
   const total = hits + misses;

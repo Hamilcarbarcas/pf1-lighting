@@ -4,9 +4,8 @@
  * Distinct from `game.pf1Lighting.*`, a debug surface that changes shape without notice. This half
  * is stable; {@link VERSION} moves on a breaking change.
  *
- * Scalar in, scalar out; array in, array out. Batch where possible — the field rebuilds when the
- * registry version moves, so ten calls can pay for ten rebuilds where one call with ten subjects
- * pays once. {@link perceive} is the exception: one record per (observer, observed) pair.
+ * Scalar in, scalar out; array in, array out. Batch where possible: the field rebuilds when the
+ * registry version moves, so one call with ten subjects pays once. {@link perceive} is the exception: one record per (observer, observed) pair.
  */
 
 import { MODULE_ID } from "./constants.mjs";
@@ -162,12 +161,10 @@ function pointOf(subject) {
  * How a subject that occupies more than a point resolves to one tier. DESIGN.md §11.3.
  *
  * @remarks
- * `center` is shared with grid cells (2026-08-28), so a token and its square always agree, and
- * both match the readout.
+ * `center` is shared with grid cells, so a token and its square agree, and both match the readout.
  *
  * `min`/`max` are opt-in, for the asymmetric stealth case: a creature hides in the darkest square
- * it occupies and is spotted by the brightest. No `average` — averaging tiers and re-thresholding
- * matches no rule in the game.
+ * it occupies and is spotted by the brightest. No `average`: it matches no rule in the game.
  *
  * `majority` is the default for tokens (§11.3.1): the highest tier more than half of a token's
  * sample points reach. Attacks, stealth, the readout, and the light-level target all read it.
@@ -207,18 +204,15 @@ function fold(tiers, sample) {
  *
  * @remarks
  * `token.vision` is `undefined` for every token the user neither owns nor controls
- * (`placeables/token.mjs:868-880`) — exactly the interesting observers for a stealth check.
+ * (`placeables/token.mjs:868-880`), the interesting observers for a stealth check.
  *
- * Building one is safe because registration is separate: core does `new
- * CONFIG.Canvas.visionSourceClass(...)`, `initialize(...)`, then `add()` (`token.mjs:884-892`), and
- * only `add()` reaches `canvas.effects.visionSources`. Skipping it leaves nothing to clean up
- * beyond the object.
+ * Safe to build: only `add()` reaches `canvas.effects.visionSources` (`token.mjs:884-892`), and it
+ * is skipped.
  *
  * Blinded states are copied first, as core does: `isBlinded` gates `basicSight` and
  * `lightPerception`, and a source without them reports a blinded creature as sighted.
  *
- * Costs a polygon sweep, the expensive operation in this module (§9.6) — once per die roll, not on
- * a movement hook. A cache would go stale on the first wall.
+ * Costs a polygon sweep (§9.6): once per die roll, not on a movement hook.
  *
  * @param {Token} token
  * @returns {{source: object|null, dispose: () => void}}
@@ -266,8 +260,8 @@ function visionSourceFor(token) {
  * The light tier at one or more points.
  *
  * @remarks
- * `observer` selects between two different questions, not a default and a refinement. Omitted:
- * god's eye — the model's own tier, what a GM sees, what the readout reports. Given a token:
+ * `observer` selects between two questions. Omitted: god's eye, the model's own tier, what a GM sees
+ * and the readout reports. Given a token:
  * clamped by any umbra between token and point (§4.3), so a lit room seen through a darkness
  * reports the darkness's tier.
  *
@@ -329,8 +323,7 @@ export function brightnessOf(tokens, { observer = null, sample = SAMPLE.MAJORITY
  * The light tier of the grid space containing a point.
  *
  * @remarks
- * The space's centre, the same rule a token gets, so the two cannot disagree. A separate function
- * rather than caller-side snapping keeps that rule in one place.
+ * The space's center, the same rule a token gets, kept in one place.
  *
  * @param {object|object[]} points
  * @param {object} [options]
@@ -358,9 +351,9 @@ export function brightnessInSquare(points, { observer = null } = {}) {
  *
  * @remarks
  * The field a stealth pass branches on: for these observers the tier is irrelevant, so a hider in
- * pitch darkness is no better off than one in daylight. Keyed by mode id because nothing on a
- * `DetectionMode` declares it — PF1 puts darkvision on `basicSight`, and blindsight rides the same
- * mode (`pf1/module/documents/token.mjs:205-213`).
+ * pitch darkness is no better off than one in daylight. Keyed by mode id: nothing on a
+ * `DetectionMode` declares it (PF1 puts darkvision on `basicSight`,
+ * `pf1/module/documents/token.mjs:205-213`).
  *
  * Unregistered ids answer `null`, not `false`, separating "ignores light" from "unknown here".
  * {@link registerLightIndependentMode} adds one.
@@ -386,22 +379,19 @@ function lightIndependenceOf(id) {
  *
  * @remarks
  * Not a reimplementation. `CanvasVisibility#testVisibility` short-circuits on the first mode
- * returning true (`groups/visibility.mjs:735-792`) and yields a boolean, but every mode has a
- * public per-mode entry point and its argument comes from a callable method — so the same loop
- * without the short circuit keeps every rule inside core's mode instances. That is what composes
- * with PF1's replaced `seeInvisibility` and `limits`' wrap of `_testPoint`; a hand-written
- * range-and-light test would drop both silently.
+ * returning true (`groups/visibility.mjs:735-792`); the same loop without the short circuit keeps
+ * every rule inside core's mode instances, composing with PF1's `seeInvisibility` and `limits`'
+ * wrap of `_testPoint`.
  *
  * Three details, each of which changes an answer:
  *
  * - A vision-granting light is a fourth route, tested before any mode
- *   (`visibility.mjs:745-749`). No mode id, no observer — `lightSource.testVisibility` takes only
- *   the config — so it reveals to everyone equally. Reported as `"visionLight"`.
+ *   (`visibility.mjs:745-749`). It takes no observer, so it reveals to everyone equally. Reported
+ *   as `"visionLight"`.
  * - `isBlinded` gates `basicSight` and `lightPerception` but not the special modes; a blinded
  *   creature still feels tremors.
  * - `testVisibility` mutates the target, assigning `object.detectionFilter` when a special mode
- *   wins (`visibility.mjs:788`). Saved and restored here, or a probe leaves a rendering artefact
- *   on an unexamined token.
+ *   wins (`visibility.mjs:788`). Saved and restored here.
  */
 function modesSeeing(source, observed, point, { tolerance } = {}) {
   const found = [];
@@ -460,13 +450,10 @@ function modesSeeing(source, observed, point, { tolerance } = {}) {
  * What one observer can tell about one target.
  *
  * @remarks
- * One record per pair — the one departure from scalar-in, scalar-out, since a matrix has no scalar
- * shape. Each record names both ends, so a flat list stays unambiguous. Two scalar arguments give
- * a single record, not an array of one.
+ * One record per pair, each naming both ends. Two scalar arguments give a single record.
  *
- * `distance` is bundled because every consumer recomputes it; a Perception DC rises with it.
- * `losBlocked` likewise — hidden behind a wall and hidden by darkness need different rulings, and
- * `visible: false` cannot separate them.
+ * `distance` is bundled because a Perception DC rises with it. `losBlocked` separates hidden behind
+ * a wall from hidden by darkness.
  *
  * Costs a polygon sweep per observer with no live vision source ({@link visionSourceFor}).
  *
@@ -546,8 +533,7 @@ function record(observer, source, target, sample, { lean = false, needTier } = {
     blinded: source?.isBlinded === true,
     distance: distance === null ? null : +distance.toFixed(2),
     losBlocked: !lean && from && point ? sightBlocked(source, from, point, target) : null,
-    // No live vision source: the canvas is not drawing for this observer, so the answer came from
-    // a source built for the question. The expensive path.
+    // No live vision source: answered from one built for the question, the expensive path.
     ephemeral: !observer?.vision,
   };
 }
@@ -579,12 +565,10 @@ function sightBlocked(source, from, point, target) {
  * Who can see this token, and how. The stealth call.
  *
  * @remarks
- * One field build and one sweep per candidate, rather than N calls paying for both each time.
- * `observers` defaults to every other token on the scene with sight enabled; narrowing it is the
- * caller's, since which NPCs are entitled to notice is a table question.
+ * One field build and one sweep per candidate. `observers` defaults to every other token on the
+ * scene with sight enabled; narrowing it is the caller's.
  *
- * Sorted seers first, brightest perception first within that — the next step is almost always to
- * partition the list.
+ * Sorted seers first, brightest perception first within that.
  *
  * @param {Token|TokenDocument} observed
  * @param {object} [options]
@@ -611,10 +595,10 @@ export function perceivedBy(observed, { observers, sample = SAMPLE.MAJORITY } = 
  *
  * @remarks
  * {@link perceivedBy} answers for where the token stands now. A stealth check also asks about the
- * path it took to get there, so this tests every point with **one** vision source per observer —
- * the sweep is the expensive part (§9.6), and the points cost only a containment test each.
+ * path it took, so this tests every point with **one** vision source per observer (the sweep is
+ * the expensive part, §9.6).
  *
- * Each point is where the token's centre was. Detection modes still get the token itself as the
+ * Each point is where the token's center was. Detection modes still get the token itself as the
  * object, so its current statuses (invisible) decide as they would on the canvas. The tolerance is
  * core's own for a token, a quarter of its smaller side (`Token#isVisible`), so a point counts as
  * seen exactly when the token standing there would have been drawn.
@@ -626,7 +610,7 @@ export function perceivedBy(observed, { observers, sample = SAMPLE.MAJORITY } = 
  * {@link perceivedBy}. Records come back with observers that saw any point first.
  *
  * @param {Token|TokenDocument} observed
- * @param {{x: number, y: number, elevation?: number}[]} points - Token centres along the path.
+ * @param {{x: number, y: number, elevation?: number}[]} points - Token centers along the path.
  *   A point without `elevation` takes the token's current one.
  * @param {object} [options]
  * @param {(Token|TokenDocument)[]} [options.observers]
@@ -646,7 +630,7 @@ export function perceivedAlong(observed, points, { observers } = {}) {
   const size = Math.min(target.w ?? 0, target.h ?? 0);
   const tolerance = size > 0 ? size / 4 : undefined;
 
-  // The majority points as offsets from the token's centre, re-placed at each path point.
+  // The majority points as offsets from the token's center, re-placed at each path point.
   const centre = target.center;
   const offsets = centre ? majorityPoints(target).map((p) => ({ dx: p.x - centre.x, dy: p.y - centre.y })) : [];
   if (!offsets.length) offsets.push({ dx: 0, dy: 0 });
@@ -704,8 +688,7 @@ export function perceivedAlong(observed, points, { observers } = {}) {
  *
  * @remarks
  * From `flags.pf1-lighting.tier` where the scene was set through this module, otherwise the
- * nearest rung to its stored darkness (§10.5.1). Both answer the same question; callers need not
- * tell them apart.
+ * nearest rung to its stored darkness (§10.5.1).
  */
 export function sceneTier(scene = canvas?.scene) {
   const stored = sceneConfig.tierOf(scene);
@@ -717,14 +700,11 @@ export function sceneTier(scene = canvas?.scene) {
  * Set the scene's light level. GM only, and **refused on a darkness-locked scene**.
  *
  * @remarks
- * Reuses core's darkness-level lock, which already carries this meaning (2026-08-28, §10.5.2):
- * `Scene#_preUpdate` silently deletes `environment.darknessLevel` from a locked scene's update
- * (`documents/scene.mjs:416-419`), so writing anyway reports success and changes nothing. Checked
- * up front instead; returns `null`.
+ * Reuses core's darkness-level lock (§10.5.2): `Scene#_preUpdate` silently drops
+ * `environment.darknessLevel` from a locked scene's update (`documents/scene.mjs:416-419`). Checked
+ * up front; returns `null`.
  *
- * Also the natural filter for a time-of-day driver, with one consequence: the lock means frozen,
- * not merely not-clock-driven. A locked dungeon resists the GM's dropdown too. Hand-settable but
- * clock-ignored would need a second flag; none exists.
+ * The lock means frozen, not merely not clock-driven: a locked dungeon resists the GM's dropdown too.
  *
  * @param {number} tier - A {@link TIER} value the ambient can hold
  * @param {Scene} [scene=canvas.scene]
@@ -739,7 +719,7 @@ export function setSceneTier(tier, scene = canvas?.scene) {
  *
  * @remarks
  * For folding a tier into another update (a scene's activation) or sending it with update options.
- * Both fields or neither — the flag is the source of truth and the darkness level is derived from the
+ * Both fields or neither: the flag is the source of truth and the darkness level is derived from the
  * tier table (§10.5.1). **Does not check the darkness lock**; on a locked scene core silently drops
  * the darkness half, so check `scene.environment.darknessLock` first.
  *
@@ -760,15 +740,14 @@ export function sceneTierUpdate(tier) {
  * @remarks
  * The whole surface is asynchronous and GM-relayed (§12.5), so every mutator returns a promise and
  * reports refusal rather than throwing: `apply` answers `null` when nothing was applied, and the two
- * removers answer how many records came off. A caller is never left believing a write happened.
+ * removers answer how many records came off.
  *
- * **Ownership decides.** A request is honoured for an anchor the caller owns — which for a token
- * means its actor's ownership — and refused otherwise, with the GM-side check being the one that
- * counts. Applying to a token the caller does not own is a GM's decision, not an API call (§12.5.1).
+ * **Ownership decides.** A request is honored for an anchor the caller owns (for a token, its
+ * actor's ownership) and refused otherwise; the GM-side check counts. Applying to a token the caller
+ * does not own is a GM's decision (§12.5.1).
  *
- * `place` is here rather than under a separate heading because it answers the question callers ask
- * next, and it is deliberately a different verb: it creates a real `AmbientLight` owned by the scene
- * from then on, where `apply` attaches something ephemeral to a thing.
+ * `place` is a different verb: it creates a real `AmbientLight` owned by the scene, where `apply`
+ * attaches something ephemeral.
  */
 const lights = Object.freeze({
   apply: companion.apply,
@@ -776,8 +755,7 @@ const lights = Object.freeze({
   clearAll: companion.clearAll,
   list: companion.list,
   place: companion.place,
-  // Added 2026-12-01 for astora-mod's improvised weapons (a torch's fire); feature-detect with
-  // `api.lights.isLit !== undefined`.
+  // Feature-detect with `api.lights.isLit !== undefined`.
   isLit: isItemLit,
   isLightItem: (item) => !!resolveLightItem(item),
 });
@@ -791,10 +769,9 @@ let surface = null;
  * The frozen object handed to consumers.
  *
  * @remarks
- * Memoised: published at two addresses, which must not drift.
+ * Memoized: published at two addresses, which must not drift.
  * `game.modules.get("pf1-lighting").api` is Foundry's convention and what other modules should
- * use. `game.pf1Lighting.api` is a console alias for the same object, since `pf1-lighting.api` is
- * not typeable — the hyphen parses as a minus sign.
+ * use; `game.pf1Lighting.api` is a typeable console alias.
  */
 export function build() {
   return (surface ??= Object.freeze({
@@ -810,38 +787,31 @@ export function build() {
 
     perceive,
     perceivedBy,
-    // §11.4.2. Added 2026-11-09 for astora-mod's stealth; feature-detect with
-    // `api.perceivedAlong !== undefined`.
+    // §11.4.2. Feature-detect with `api.perceivedAlong !== undefined`.
     perceivedAlong,
     registerLightIndependentMode,
 
     sceneTier,
     setSceneTier,
-    // Added 2026-09-24 for astora-mod's daylight driver; `VERSION` unchanged.
+    // Feature-detect with `api.sceneTierUpdate !== undefined`.
     sceneTierUpdate,
 
-    // §12. Added, not changed, so `VERSION` does not move — a consumer feature-detects with
-    // `api.lights !== undefined` rather than on the version.
+    // §12. Feature-detect with `api.lights !== undefined`, not on `VERSION`.
     lights,
 
-    // §4.3.2. Added 2026-10-05 for astora-mod's wall umbras; feature-detect with
-    // `api.withheld !== undefined`.
+    // §4.3.2. Feature-detect with `api.withheld !== undefined`.
     withheld,
 
-    // §4.3.3. Added 2026-10-08 for astora-mod's tile reveals; feature-detect with
-    // `api.revealed !== undefined`.
+    // §4.3.3. Feature-detect with `api.revealed !== undefined`.
     revealed,
 
-    // §4.3.4. Added 2026-10-08 for astora-mod's roofs seen from above; feature-detect with
-    // `api.unexplored !== undefined`.
+    // §4.3.4. Feature-detect with `api.unexplored !== undefined`.
     unexplored,
 
-    // §4.3.6. Added 2026-11-21 for astora-mod's tapered fog; feature-detect with
-    // `api.attenuated !== undefined`.
+    // §4.3.6. Feature-detect with `api.attenuated !== undefined`.
     attenuated,
 
-    // §11.9. Added 2026-11-17 for astora-mod's teleport crosshair; feature-detect with
-    // `api.holdReadout !== undefined`. Returns a release function.
+    // §11.9. Feature-detect with `api.holdReadout !== undefined`. Returns a release function.
     holdReadout,
   }));
 }
@@ -850,12 +820,8 @@ export function build() {
  * Publish at the address other modules will actually look at.
  *
  * @remarks
- * At `init`, and the timing is the point. `game.pf1Lighting` is assigned in `ready`, too late: a
- * consumer's own `ready` hook races it on registration order, making the API's existence depend on
- * module load order. Set here, `.api` is visible to every consumer's `setup` and `ready` alike.
- *
- * {@link build} touches neither canvas nor settings — function references and frozen constants
- * only — so `init` is not too early.
+ * At `init`: `game.pf1Lighting` is assigned in `ready`, which a consumer's own `ready` would race.
+ * {@link build} touches neither canvas nor settings, so `init` is not too early.
  */
 export function publish() {
   const mod = game.modules?.get(MODULE_ID);
