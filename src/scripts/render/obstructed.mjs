@@ -51,8 +51,14 @@
  * the umbra's own look instead. Spilling the same few pixels into ordinary fog on the other side is
  * harmless. One filter on the mask, run only when it renders.
  *
- * The mask is RG: red is that lightness, green marks the region itself (1 inside), which red cannot,
- * being 0 at full depth. The dilation grows both.
+ * The mask's red is that lightness; green marks the region itself (1 inside), which red cannot, being 0
+ * at full depth. The dilation grows both, and leaves the region ungrown in blue.
+ *
+ * **Its edge against unseen ground.** The grown mask overruns the ground nobody sees, and stops there in
+ * a hard step where seen ground beside it has core's blurred edge. A second texture, the drawn mask, is
+ * the mask times `K`: the ground anyone sees (vision, or an obstructed region) put through core's own
+ * vision blur. So `K` is 1 across an umbra's edge with seen ground, and falls at the edge of all sight as
+ * core's vision does, over an umbra or not. The shaders read this one; `K` is its blue.
  *
  * **The edge fade.** Past core's few pixels of blur, obstructed ground still steps to seen ground: the
  * umbra shows a flat tier, seen ground its real light and light color. A second texture, the feather,
@@ -61,15 +67,17 @@
  * seen ground, twice its red is a rim weight for the fog shader, at the eased weight (green). With light
  * showing, the masking filter draws a band about the boundary (red 0.5) at the eased weight. Built after the vision mask, so ground another
  * observer sees casts no fade. One blur for every observer together, redrawn on each vision refresh and
- * on core's mask invalidation.
+ * on core's mask invalidation. Only toward ground in view: unseen ground is left out of the average (the
+ * blur is divided by the blurred seen-or-obstructed ground), so where an umbra meets a darkness or the
+ * end of sight it keeps the edge above instead of fading (2026-12-20).
  *
- * Empty means free: with no obstructed rings neither texture is rendered and both shaders are told not
+ * Empty means free: with no obstructed rings no texture is rendered and both shaders are told not
  * to sample them.
  */
 
 import { MODULE_ID } from "../constants.mjs";
 import { flag, number } from "../settings-cache.mjs";
-import { CLIPPER_SCALE, fromClipperPaths, groupRings, intersection, toClipperPath } from "../geometry.mjs";
+import { CLIPPER_SCALE, difference, fromClipperPaths, groupRings, intersection, toClipperPath } from "../geometry.mjs";
 import * as withheld from "../withheld.mjs";
 import * as attenuated from "../attenuated.mjs";
 
@@ -79,12 +87,20 @@ export const SETTING_FADE = "obstructedEdgeFade";
 
 /** The keys in `canvas.masks`. */
 const MASK_NAME = "pf1Obstructed";
+const DRAWN_NAME = "pf1ObstructedDrawn";
 const FEATHER_NAME = "pf1ObstructedFeather";
 
 /** Red lightness and green region, linear so a band's gradient and the mask's edge sample smoothly. */
 const TEXTURE_CONFIGURATION = Object.freeze({
   scaleMode: PIXI.SCALE_MODES.LINEAR,
   format: PIXI.FORMATS.RG,
+  multisample: PIXI.MSAA_QUALITY.NONE,
+});
+
+/** The mask and the drawn mask: a layer's two channels, and a third (the ungrown region; `K`). */
+const MASK_CONFIGURATION = Object.freeze({
+  scaleMode: PIXI.SCALE_MODES.LINEAR,
+  format: PIXI.FORMATS.RGBA,
   multisample: PIXI.MSAA_QUALITY.NONE,
 });
 
@@ -95,23 +111,68 @@ const FEATHER_CONFIGURATION = Object.freeze({
   multisample: PIXI.MSAA_QUALITY.NONE,
 });
 
+// Is this ground seen, or obstructed? 0 or 1. Core's blur shaves the vision mask at its edge and corners,
+// so a pixel each way is looked at too, or a hairline between seen and obstructed ground would open.
+const KNOWN = `
+varying vec2 vTextureCoord;
+varying vec2 vMaskTextureCoord;
+uniform highp vec2 screenDimensions;
+uniform sampler2D obstructedTexture;
+uniform sampler2D visionTexture;
+float knownAt(vec2 uv) {
+  return max(step(0.5, texture2D(obstructedTexture, uv).b), step(0.002, texture2D(visionTexture, uv).r));
+}
+float known() {
+  vec2 px = 1.0 / screenDimensions;
+  float k = knownAt(vMaskTextureCoord);
+  k = max(k, max(knownAt(vMaskTextureCoord + vec2(px.x, 0.0)), knownAt(vMaskTextureCoord - vec2(px.x, 0.0))));
+  return max(k, max(knownAt(vMaskTextureCoord + vec2(0.0, px.y)), knownAt(vMaskTextureCoord - vec2(0.0, px.y))));
+}`;
+
+// Alpha too: core's vision blur measures the edge by it.
+const KNOWN_SOURCE = `${KNOWN}
+void main() {
+  gl_FragColor = vec4(known());
+}`;
+
+// The mask, ended where all sight ends. The input is the blurred `known`.
+const DRAWN_FRAGMENT = `
+varying vec2 vTextureCoord;
+varying vec2 vMaskTextureCoord;
+uniform sampler2D uSampler;
+uniform sampler2D obstructedTexture;
+void main() {
+  float k = texture2D(uSampler, vTextureCoord).r;
+  gl_FragColor = vec4(texture2D(obstructedTexture, vMaskTextureCoord).rg * k, k, 1.0);
+}`;
+
 // Obstructed ground as drawn (in a region, seen by nobody) in red. In green, the weight the ground is
 // drawn by: the umbra's lightness where drawn, the vision value elsewhere. Blurred, red places the
 // boundary (0.5 on it) and green is that weight eased across it (§4.3.5 "Drawn partly seen"): where the
 // umbra's depth reaches 0 the weight is continuous and the blur leaves it be; at a deep edge the step
 // becomes a ramp. Averaging lightness alone came out darker than the boundary's value, depth darkening
 // an umbra away from its far edge; the brightest lightness nearby came out brighter, from farther
-// along the edge (both found in play 2026-12-05).
-const FEATHER_SOURCE = `
-varying vec2 vTextureCoord;
-varying vec2 vMaskTextureCoord;
-uniform sampler2D obstructedTexture;
-uniform sampler2D visionTexture;
+// along the edge (both found in play 2026-12-05). Unseen ground counts for nothing, and blue counts what
+// does, for the average below.
+const FEATHER_SOURCE = `${KNOWN}
 void main() {
   vec4 obstructed = texture2D(obstructedTexture, vMaskTextureCoord);
   float vision = texture2D(visionTexture, vMaskTextureCoord).r;
-  float drawn = obstructed.g * (1.0 - vision);
-  gl_FragColor = vec4(drawn, mix(vision, obstructed.r, drawn), 0.0, 1.0);
+  float k = known();
+  float drawn = obstructed.g * (1.0 - vision) * k;
+  gl_FragColor = vec4(drawn, mix(vision, obstructed.r, drawn) * k, k, 1.0);
+}`;
+
+// The blur over the ground it counted, ended where all sight ends (`K`, the drawn mask's blue).
+const FEATHER_AVERAGE = `
+varying vec2 vTextureCoord;
+varying vec2 vMaskTextureCoord;
+uniform sampler2D uSampler;
+uniform sampler2D obstructedTexture;
+void main() {
+  vec3 blurred = texture2D(uSampler, vTextureCoord).rgb;
+  float k = texture2D(obstructedTexture, vMaskTextureCoord).b;
+  gl_FragColor = vec4(min(blurred.rg / max(blurred.b, 0.004), 1.0) * k, 0.0, 1.0);
 }`;
 
 const DEPTH_VERTEX = `
@@ -146,6 +207,7 @@ uniform highp vec4 inputSize;
 uniform float radius;
 void main() {
   vec2 value = texture2D(uSampler, vTextureCoord).rg;
+  float region = value.g;
   for ( int ring = 1; ring <= 3; ring++ ) {
     float reach = radius * float(ring) / 3.0;
     for ( int i = 0; i < 12; i++ ) {
@@ -154,18 +216,21 @@ void main() {
       value = max(value, texture2D(uSampler, vTextureCoord + offset).rg);
     }
   }
-  gl_FragColor = vec4(value, 0.0, 1.0);
+  gl_FragColor = vec4(value, region, 1.0);
 }`;
 
 /** @type {PIXI.Container|null} The mask, once mounted. */
 let mask = null;
+/** @type {PIXI.Container|null} The mask as drawn, mounted with it. */
+let drawnMask = null;
 /** @type {PIXI.Container|null} The feather, mounted with the mask. */
 let feather = null;
 /** Classes and the shared shader, made on first mount: they need Foundry's canvas classes. */
 let MaskClass = null;
 let LayerClass = null;
+let DrawnClass = null;
 let FeatherClass = null;
-let FeatherSourceFilter = null;
+let ScreenFilter = null;
 let depthShader = null;
 
 /**
@@ -181,8 +246,10 @@ let drawn = [];
 /** @type {PIXI.Graphics|null} The console overlay; see {@link show}. */
 let overlay = null;
 
-/** Rings per source, cached on `los` identity plus the withheld generation, like the carve. */
-/** @type {WeakMap<object, {los: object, generation: number, rings: PIXI.Polygon[]}>} */
+/**
+ * Rings per source, cached on `los` identity plus the withheld generation, like the carve.
+ * @type {WeakMap<object, {los: object, generation: number, umbrae: object[]|null, rings: PIXI.Polygon[]}>}
+ */
 const ringCache = new WeakMap();
 
 const stats = { observers: 0, rings: 0, depthMeshes: 0, depthTriangles: 0, fogMeshes: 0, fogCaps: 0, rebuilds: 0, intersections: 0, capRedraws: 0 };
@@ -240,7 +307,7 @@ export function registerSettings() {
     type: Number,
     range: { min: 0, max: 2, step: 0.05 },
     default: 0.5,
-    onChange: () => markFeather(),
+    onChange: () => markDrawn(),
   });
 }
 
@@ -255,17 +322,23 @@ export function registerSettings() {
  * Read before the carve swaps them for the refresh. One Clipper op per change, nothing when the
  * observer has no obstructed regions.
  *
+ * What a darkness hides is cut from the light perception here as the carve cuts it from seen ground, and
+ * not from sight, so an umbra ends at a darkness where the ground beside it does (2026-12-20).
+ *
  * @param {PointVisionSource} source
  * @param {{obstructed: object[][]}} collected  `withheld.collect(source)`
+ * @param {{umbrae: object[], blocking: () => object[][]}|null} [darkness]  The observer's umbra regions
+ *   (the cache key, by identity) and the Clipper paths of those that hide ground; null with none
  * @returns {PIXI.Polygon[]|null}
  */
-export function ringsFor(source, collected) {
+export function ringsFor(source, collected, darkness = null) {
   if (!collected?.obstructed?.length || !source?.los) return null;
   const generation = withheld.currentGeneration();
   const { los, light, shape } = source;
+  const umbrae = darkness?.umbrae ?? null;
   const hit = ringCache.get(source);
   if (hit && (hit.los === los) && (hit.light === light) && (hit.shape === shape)
-    && (hit.generation === generation)) return hit.rings;
+    && (hit.generation === generation) && (hit.umbrae === umbrae)) return hit.rings;
 
   // Wound alike, so the subject's non-zero fill unions the two rather than cancelling their overlap.
   const view = [];
@@ -274,13 +347,16 @@ export function ringsFor(source, collected) {
     let path = toClipperPath(polygon, CLIPPER_SCALE);
     if (path.length < 3) continue;
     if (!ClipperLib.Clipper.Orientation(path)) path = [...path].reverse();
-    view.push(path);
+    // One polygon serving as both is sight, which no darkness cuts.
+    const removed = (darkness && (polygon !== shape)) ? darkness.blocking() : [];
+    if (removed.length) view.push(...difference([path], removed));
+    else view.push(path);
   }
   const rings = view.length
     ? fromClipperPaths(intersection(view, collected.obstructed), CLIPPER_SCALE)
     : [];
   stats.intersections++;
-  ringCache.set(source, { los, light, shape, generation, rings });
+  ringCache.set(source, { los, light, shape, generation, umbrae, rings });
   return rings;
 }
 
@@ -290,8 +366,8 @@ export function ringsFor(source, collected) {
  *
  * @returns {{source: object, rings: PIXI.Polygon[], depth: object[], fog: object[], caps: object[]}|null}
  */
-export function entryFor(source, collected) {
-  const rings = ringsFor(source, collected);
+export function entryFor(source, collected, darkness = null) {
+  const rings = ringsFor(source, collected, darkness);
   if (!rings?.length) return null;
   return {
     source,
@@ -312,9 +388,9 @@ export function publish(entries) {
   const same = (entries.length === drawn.length)
     && entries.every((e, i) => (e.rings === drawn[i].rings) && (e.depth === drawn[i].depth)
       && (e.fog === drawn[i].fog) && (e.caps === drawn[i].caps));
-  // The feather reads the vision mask, which this refresh redraws whether or not the rings changed.
+  // Both read the vision mask, which this refresh redraws whether or not the rings changed.
   if (same) {
-    markFeather();
+    markDrawn();
     return;
   }
   drawn = entries;
@@ -325,7 +401,7 @@ export function publish(entries) {
     clearLayers(0);
     filled = false;
     if (mask) mask.renderable = false;
-    markFeather();
+    markDrawn();
     drawOverlay();
     return;
   }
@@ -339,7 +415,7 @@ export function publish(entries) {
   filled = true;
   target.renderable = true;
   target.renderDirty = true;
-  markFeather();
+  markDrawn();
   stats.rebuilds++;
   drawOverlay();
 }
@@ -493,7 +569,7 @@ function redrawCaps() {
     if (!changed) return;
     stats.capRedraws++;
     if (mask && !mask.destroyed) mask.renderDirty = true;
-    markFeather();
+    markDrawn();
   });
 }
 
@@ -501,11 +577,18 @@ function redrawCaps() {
 /*  The mask                                    */
 /* -------------------------------------------- */
 
+/** Core's vision blur while it is on, else null. Core rescales it on zoom and replaces it each canvas draw. */
+function visionBlur() {
+  const vision = canvas.masks?.vision;
+  const blur = vision?.blurFilter;
+  return (blur && vision.filters?.includes(blur)) ? blur : null;
+}
+
 function defineClasses() {
   const Cached = globalThis.foundry?.canvas?.containers?.CachedContainer;
   if (!Cached) return false;
   MaskClass ??= class ObstructedMask extends Cached {
-    static textureConfiguration = TEXTURE_CONFIGURATION;
+    static textureConfiguration = MASK_CONFIGURATION;
 
     clearColor = [0, 0, 0, 0];
 
@@ -513,10 +596,9 @@ function defineClasses() {
 
     /** @override */
     render(renderer) {
-      // Read at render: core rescales its blur on zoom and replaces the filter on each canvas draw.
       const dilate = this.pf1Dilate;
       if (dilate && (this.renderDirty || this.autoRender)) {
-        const reach = canvas.masks?.vision?.blurFilter?.padding ?? 0;
+        const reach = visionBlur()?.padding ?? 0;
         dilate.enabled = reach > 0;
         dilate.uniforms.radius = reach;
       }
@@ -535,19 +617,34 @@ function defineClasses() {
 
   const MaskFilter = globalThis.foundry?.canvas?.rendering?.filters?.AbstractBaseMaskFilter;
   if (!MaskFilter) return false;
-  FeatherSourceFilter ??= class ObstructedFeatherSource extends MaskFilter {
+  // A screen filter that samples the vision mask and one of these: the mask, or the drawn mask.
+  ScreenFilter ??= (fragment, sampled) => class ObstructedScreenFilter extends MaskFilter {
     /** @override */
     static _createFragmentShader() {
-      return FEATHER_SOURCE;
+      return fragment;
     }
 
-    static defaultUniforms = { obstructedTexture: PIXI.Texture.EMPTY, visionTexture: PIXI.Texture.EMPTY };
+    static defaultUniforms = { obstructedTexture: null, visionTexture: null, screenDimensions: [1, 1] };
 
     /** @override */
     apply(filterManager, input, output, clear, currentState) {
-      this.uniforms.obstructedTexture = mask?.renderTexture ?? PIXI.Texture.EMPTY;
+      this.uniforms.obstructedTexture = sampled()?.renderTexture ?? PIXI.Texture.EMPTY;
       this.uniforms.visionTexture = canvas.masks?.vision?.renderTexture ?? PIXI.Texture.EMPTY;
       super.apply(filterManager, input, output, clear, currentState);
+    }
+  };
+  DrawnClass ??= class ObstructedDrawn extends Cached {
+    static textureConfiguration = MASK_CONFIGURATION;
+
+    clearColor = [0, 0, 0, 0];
+
+    autoRender = false;
+
+    /** @override */
+    render(renderer) {
+      // Core's own filter, so this edge and the vision mask's are the same at any zoom.
+      if (this.renderDirty) this.filters = [this.pf1Known, visionBlur(), this.pf1Compose].filter(Boolean);
+      super.render(renderer);
     }
   };
   // The source filter then a blur, over the whole screen, as core blurs the vision mask.
@@ -593,9 +690,26 @@ function mount() {
   }
   try {
     // After the mask, so it renders after it (and after the vision mask) in the same frame.
+    drawnMask = new DrawnClass();
+    drawnMask.pf1Known = ScreenFilter(KNOWN_SOURCE, () => mask).create();
+    drawnMask.pf1Compose = ScreenFilter(DRAWN_FRAGMENT, () => mask).create();
+    drawnMask.filterArea = canvas.app.renderer.screen;
+    drawnMask.renderable = false;
+    hidden.addMask(DRAWN_NAME, drawnMask);
+  } catch (error) {
+    // The grown mask is drawn as it is, and the feather, which needs this, is left out.
+    console.error(`${MODULE_ID} | obstructed ground's edges could not be matched to vision's`, error);
+    drawnMask = null;
+    return mask;
+  }
+  try {
     feather = new FeatherClass();
     feather.pf1Blur = new PIXI.BlurFilter(8, 3);
-    feather.filters = [FeatherSourceFilter.create(), feather.pf1Blur];
+    feather.filters = [
+      ScreenFilter(FEATHER_SOURCE, () => mask).create(),
+      feather.pf1Blur,
+      ScreenFilter(FEATHER_AVERAGE, () => drawnMask).create(),
+    ];
     feather.filterArea = canvas.app.renderer.screen;
     feather.renderable = false;
     hidden.addMask(FEATHER_NAME, feather);
@@ -607,8 +721,12 @@ function mount() {
   return mask;
 }
 
-/** The feather follows the mask and the vision mask: rendered only while both have something to say. */
-function markFeather() {
+/** The drawn mask and the feather follow the mask and the vision mask: rendered only while there is a mask. */
+function markDrawn() {
+  if (drawnMask && !drawnMask.destroyed) {
+    drawnMask.renderable = filled;
+    if (filled) drawnMask.renderDirty = true;
+  }
   if (!feather || feather.destroyed) return;
   feather.renderable = filled && (edgeFade() > 0);
   if (feather.renderable) feather.renderDirty = true;
@@ -652,11 +770,12 @@ function clearLayers(keep) {
 }
 
 /**
- * The mask's texture when it holds something, else null. Both shaders sample it only when this is
+ * The drawn mask's texture when it holds something, else null. The shaders sample it only when this is
  * non-null.
  */
 export function activeTexture() {
-  return (filled && mask && !mask.destroyed) ? mask.renderTexture : null;
+  if (!filled || !mask || mask.destroyed) return null;
+  return (drawnMask && !drawnMask.destroyed) ? drawnMask.renderTexture : mask.renderTexture;
 }
 
 /** The feather's texture while the edge fade is on, else null. */
@@ -671,6 +790,7 @@ function reset() {
   stats.observers = stats.rings = stats.depthMeshes = stats.depthTriangles = 0;
   clearLayers(0);
   if (mask) mask.renderable = false;
+  if (drawnMask) drawnMask.renderable = false;
   if (feather) feather.renderable = false;
   overlay?.destroy();
   overlay = null;
@@ -717,6 +837,7 @@ export function status() {
     memory: memory(),
     edgeFade: edgeFade(),
     mounted: !!(mask && !mask.destroyed && mask.parent),
+    drawnMounted: !!(drawnMask && !drawnMask.destroyed && drawnMask.parent),
     featherMounted: !!(feather && !feather.destroyed && feather.parent),
     filled,
     layers: layers.length,

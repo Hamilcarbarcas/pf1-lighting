@@ -18,7 +18,9 @@ const SETTING = "emitterPip";
 /** Per-token container. A symbol, so nothing else can collide with it. */
 const PIP = Symbol("pf1LightingPip");
 
-const FONT = "Font Awesome 6 Pro";
+/** Core's icon font. Its name carries Font Awesome's major version, so it is read from core's CSS. */
+const iconFont = () => getComputedStyle(document.documentElement).getPropertyValue("--fa-family-classic")
+  .replace(/["']/g, "").trim() || "Font Awesome 7 Pro";
 const GLYPH = { light: "\u{f7e4}", darkness: "\u{f186}" }; // fire-flame-curved, moon
 const LIGHT_DEFAULT = 0xffc061;
 const DARKNESS_TINT = 0xa58bd8;
@@ -66,7 +68,7 @@ function build(pips, s) {
     pip.addChild(disc);
 
     const text = new foundry.canvas.containers.PreciseText(glyph, {
-      fontFamily: FONT,
+      fontFamily: iconFont(),
       fontWeight: "900",
       fontSize: Math.round(d * 0.6),
       fill: tint,
@@ -137,7 +139,7 @@ export function registerHooks() {
   Hooks.on("canvasReady", async () => {
     if (!fontReady) {
       try {
-        await document.fonts.load(`900 16px "${FONT}"`);
+        await document.fonts.load(`900 16px "${iconFont()}"`);
         fontReady = true;
       } catch (error) {
         console.error(`${MODULE_ID} | emitter pip: icon font failed to load`, error);

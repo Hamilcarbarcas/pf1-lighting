@@ -312,7 +312,7 @@ light-level readout reporting fog rather than a level.
 | Treatment | Drawn as |
 | --- | --- |
 | `"unseen"` | Ground in another room: the fog described above |
-| `"obstructed"` | Ground in the observer's line of sight that something low hides. It shows its current light level under the fog, explored fog over it is thinner (the *Obstructed ground memory* setting), never brighter than the ground seen directly, and the readout reports its level. Unexplored ground stays black. Its edge fades into the ground in view beside it over the *Obstructed ground edge fade* setting's width. Needs both layers |
+| `"obstructed"` | Ground in the observer's line of sight that something low hides. It shows its current light level under the fog, explored fog over it is thinner (the *Obstructed ground memory* setting), never brighter than the ground seen directly, and the readout reports its level. Unexplored ground stays black. Its edge fades into the ground in view beside it over the *Obstructed ground edge fade* setting's width; where it meets a darkness or the end of sight, the edge is the same as on ground in view. Needs both layers |
 
 `"obstructed"` changes drawing only: the area is still hidden from both layers and never explored.
 Versions without `TREATMENTS` ignore the option and draw the area as unseen.

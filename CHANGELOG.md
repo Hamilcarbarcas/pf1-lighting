@@ -7,6 +7,12 @@
   release body. If no matching section exists, the release fails.
 -->
 
+## [Unreleased]
+
+### Fixed
+- The light badge on tokens showed an empty box instead of its flame or moon on Foundry v14.
+- Where a wall's umbra meets a darkness or the end of sight, its edge is now as sharp as it is on ground in plain view, instead of fading over half a square.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

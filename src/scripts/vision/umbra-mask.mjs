@@ -597,7 +597,9 @@ export function applyPatch() {
         const collected = withheld.collect(source);
         // §4.3.5: a preview or blinded source sees nothing it could be looking across.
         if (!source.isPreview && !source.isBlinded) {
-          const entry = obstructed.entryFor(source, collected);
+          const umbrae = regionsFor(source);
+          const entry = obstructed.entryFor(source, collected,
+            umbrae.length ? { umbrae, blocking: () => blockingPaths(source) } : null);
           if (entry) {
             obstructedSets.push(entry);
             lastPass.obstructedObservers++;
