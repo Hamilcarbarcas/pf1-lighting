@@ -1,5 +1,11 @@
-# The design record is kept locally, not published with the module.
-DESIGN.md
+# Design docs, plans, specs and handoffs are kept locally, not published with the module.
+DESIGN*.md
+PLAN*.md
+*-PLAN.md
+SPEC*.md
+*-SPEC.md
+HANDOFF*.md
+TODO*.md
 
 # The doc-edit log is kept locally, not published with the module.
 README-EDITS.md
