@@ -679,222 +679,230 @@ export function applyMixin() {
   for (const slot of ["lightSourceClass", "darknessSourceClass"]) {
     const Base = CONFIG.Canvas[slot];
     if (!Base || Base.pf1LightingClipPatched) continue;
-
-    const Patched = class extends Base {
-      static pf1LightingClipPatched = true;
-
-      /** Darkness sources take one behavior lights must not; see `_initialize`. */
-      static pf1LightingDarkness = slot === "darknessSourceClass";
-
-      /**
-       * @inheritDoc
-       * Widen a darkness source's fade band before core derives its border distance from it.
-       *
-       * @remarks
-       * `borderDistance = radius / (radius + _padding)` (`point-darkness-source.mjs:118`); set here so
-       * the setting is live. Real darkness sources only: pooled fills build no padded `_visualShape`.
-       */
-      _initialize(data) {
-        if (this.constructor.pf1LightingDarkness && !isSynthetic(this)) {
-          this._padding = darknessPadding();
-        }
-        super._initialize(data);
-      }
-
-      /**
-       * @override
-       * How far this source's clipped edge feathers.
-       *
-       * @remarks
-       * A getter, read on each mesh (`point-effect-source.mjs:176`). Pooled fills inherit it, so a
-       * clone feathers as its light does.
-       */
-      static get EDGE_OFFSET() {
-        return edgeOffset();
-      }
-
-      /**
-       * @override
-       * Render at a per-source lighting level when one has been assigned.
-       *
-       * @remarks
-       * `_dimLightingLevel` and `_brightLightingLevel` are read off `this.constructor`
-       * (`base-light-source.mjs:213-214`), so the override sets the uniforms they feed. Lets a
-       * darkness darken one step rather than to black.
-       */
-      _updateCommonUniforms(shader) {
-        super._updateCommonUniforms(shader);
-        // Read only by the coloration program; the other two ignore a uniform they do not declare.
-        shader.uniforms[COLOR_REF] = colorRef(this[COLOR_TIERS]);
-
-        const level = this[LEVEL];
-        if (level === undefined) return;
-        // The inner zone is Foundry's `bright`; the outer band is its `dim` (§3.2.1).
-        shader.uniforms.brightLevelCorrection = this.constructor.getCorrectedLevel(level);
-        shader.uniforms.dimLevelCorrection = this.constructor.getCorrectedLevel(
-          this[BAND_LEVEL] ?? level
-        );
-
-        // §6.2.9: the corrections above stay set for the relative path, Foundry's own.
-        const tiers = this[TIERS];
-        if (tiers && absolute()) applyAbsoluteZones(shader, tiers);
-      }
-
-      /**
-       * @override
-       * Force hard edges when this source is one piece of a split cell.
-       *
-       * @see HARD_EDGES: two halves that each fade at the cut leave a seam.
-       */
-      _initializeSoftEdges() {
-        super._initializeSoftEdges();
-
-        // Undo the complete-circle exemption for a clipped source: `shape` is unclipped, so a bitten
-        // light still reads as a circle and its cut would get no feather. Other gates stand.
-        if (this[RENDER_SHAPE]) {
-          this._flags.renderSoftEdges =
-            canvas.performance?.lightSoftEdges === true && !this.isPreview;
-        }
-
-        if (this[HARD_EDGES]) this._flags.renderSoftEdges = false;
-      }
-
-      /**
-       * @override
-       * Scale the darkness layer's alpha to render a *partial* darkening.
-       *
-       * @remarks
-       * The darkness shader ignores lighting levels (`point-darkness-source.mjs:206-213`), so alpha
-       * is the dial. Applied here, leaving `data.alpha` authored.
-       */
-      _updateDarknessUniforms() {
-        super._updateDarknessUniforms?.();
-        const u = this.layers?.darkness?.shader?.uniforms;
-        if (!u) return;
-
-        // Put back the vision mode's color adjustment (`render/desaturate.mjs`), except on an
-        // animation-only source (§6.2.6), which is not a darkness.
-        if ("saturation" in u) u.saturation = this[DARK_ANIMATION] ? 0 : currentSaturation();
-
-        const strength = this[STRENGTH];
-        if (strength === undefined) return;
-
-        // Animation only: neutralize the darkening. The identity of `finalColor *= mix(color, color *
-        // 0.33, darknessLevel) * colorationAlpha` (`darkness-lighting.mjs:119`) is white at alpha 1.
-        // `strength` pulls the color from white toward its authored value.
-        if (this[DARK_ANIMATION]) {
-          // What `super` just wrote: a fresh array each call, so nothing compounds.
-          const tint = Math.clamp(strength, 0, 1);
-          const rgb = u.color ?? [1, 1, 1];
-          u.color = [
-            1 + (rgb[0] - 1) * tint,
-            1 + (rgb[1] - 1) * tint,
-            1 + (rgb[2] - 1) * tint,
-          ];
-          u.colorationAlpha = 1;
-          return;
-        }
-
-        u.colorationAlpha = this.data.alpha * 2 * Math.clamp(strength, 0, 1);
-      }
-
-      /**
-       * @override
-       * Wrap whichever shader class was chosen, rather than replacing it.
-       *
-       * @remarks
-       * An animation's `darknessShader` supersedes the default (`rendered-effect-source.mjs:278`).
-       */
-      _configureShaders() {
-        const shaders = super._configureShaders();
-        if (!isDesaturationEnabled()) return shaders;
-        for (const [layer, shader] of Object.entries(shaders)) {
-          if (layer === "darkness") shaders[layer] = withDesaturation(shader);
-        }
-        return shaders;
-      }
-
-      /**
-       * @override
-       * Withhold the mesh when the source is hidden, or when the observer cannot perceive
-       * darkness as darkness at all.
-       *
-       * @see HIDDEN: the only reliable way to stop a darkness source drawing.
-       *
-       * @remarks
-       * The second condition is blindsight, per source (`observerIgnoresDarkness`, §4.5.3).
-       */
-      _drawMesh(layerId) {
-        const suppressed = layerId === "darkness" && observerIgnoresDarkness(this);
-        if (!this[HIDDEN] && !suppressed) return super._drawMesh(layerId);
-        const mesh = this.layers?.[layerId]?.mesh;
-        if (mesh) mesh.visible = mesh.renderable = false;
-        return null;
-      }
-
-      /**
-       * @override
-       * Compute the clipped polygon, but do not install it as `shape`.
-       *
-       * @see RENDER_SHAPE: `shape` also drives `testPoint` and the visibility mask.
-       */
-      _createShapes() {
-        super._createShapes();
-        this[RENDER_SHAPE] = null;
-
-        // Synthetic sources carry their own geometry already; clipping them again applies the cell
-        // to itself. Their holes are `pool.fill`'s to set.
-        if (isSynthetic(this)) return;
-        this[RENDER_HOLES] = null;
-
-        const clip = this[CLIP];
-        if (!clip || (clip.points?.length ?? 0) < 6) return;
-
-        // Darkness draws from `_visualShape ?? shape` (`point-darkness-source.mjs:165`),
-        // so clip whichever it will actually use.
-        const base = this._visualShape ?? this.shape;
-        if (!base?.applyConstraint) return;
-
-        // A new polygon keeping `config` and `bounds` (`source-polygon.mjs:222`); never mutate in place,
-        // the model holds the original.
-        this[RENDER_SHAPE] = base.applyConstraint(clip);
-        // The holes need no constraint: the cell they were cut from lies inside the swept shape.
-        this[RENDER_HOLES] = this[CLIP_HOLES]?.length ? this[CLIP_HOLES] : null;
-      }
-
-      /**
-       * @override
-       * Mesh the clipped polygon rather than `shape`.
-       *
-       * @remarks
-       * Swapping the field around `super` keeps Foundry's meshing, padded darkness included.
-       */
-      _updateGeometry() {
-        const render = this[RENDER_SHAPE];
-        // A cell with holes, drawn whole rather than cut into pieces (§6.2.1), real or synthetic; or
-        // one a darkness cut, whose color fades past the cut. The real source draws that fade for
-        // all its pieces, so a clone never has a bite.
-        const holes = this[RENDER_HOLES] ?? [];
-        const bite = render ? (this[CLIP_BITE] ?? null) : null;
-        if (!this.constructor.pf1LightingDarkness && meshLight(this, render ?? this.shape, holes, bite)) return;
-        if ((holes.length || bite) && meshCut(this, render ?? this.shape, holes, bite)) return;
-        if (this[DARK_FADE] && meshFaded(this, render ?? this._visualShape ?? this.shape)) return;
-        if (!render) return super._updateGeometry();
-
-        const shape = this.shape;
-        const visual = this._visualShape;
-        try {
-          this.shape = render;
-          this._visualShape = null;
-          super._updateGeometry();
-        } finally {
-          this.shape = shape;
-          this._visualShape = visual;
-        }
-      }
-    };
-
+    const Patched = clippedSourceClass(Base, slot === "darknessSourceClass");
     Object.defineProperty(Patched, "name", { value: `PF1LightingClipped${slot}` });
     CONFIG.Canvas[slot] = Patched;
   }
+}
+
+/**
+ * The clipping subclass of one installed source class. See {@link applyMixin}.
+ *
+ * @param {typeof foundry.canvas.sources.PointLightSource} Base
+ * @param {boolean} darkness  Whether `Base` is the darkness source class
+ */
+function clippedSourceClass(Base, darkness) {
+  return class extends Base {
+    static pf1LightingClipPatched = true;
+
+    /** Darkness sources take one behavior lights must not; see `_initialize`. */
+    static pf1LightingDarkness = darkness;
+
+    /**
+     * @inheritDoc
+     * Widen a darkness source's fade band before core derives its border distance from it.
+     *
+     * @remarks
+     * `borderDistance = radius / (radius + _padding)` (`point-darkness-source.mjs:118`); set here so
+     * the setting is live. Real darkness sources only: pooled fills build no padded `_visualShape`.
+     */
+    _initialize(data) {
+      if (this.constructor.pf1LightingDarkness && !isSynthetic(this)) {
+        this._padding = darknessPadding();
+      }
+      super._initialize(data);
+    }
+
+    /**
+     * @override
+     * How far this source's clipped edge feathers.
+     *
+     * @remarks
+     * A getter, read on each mesh (`point-effect-source.mjs:176`). Pooled fills inherit it, so a
+     * clone feathers as its light does.
+     */
+    static get EDGE_OFFSET() {
+      return edgeOffset();
+    }
+
+    /**
+     * @override
+     * Render at a per-source lighting level when one has been assigned.
+     *
+     * @remarks
+     * `_dimLightingLevel` and `_brightLightingLevel` are read off `this.constructor`
+     * (`base-light-source.mjs:213-214`), so the override sets the uniforms they feed. Lets a
+     * darkness darken one step rather than to black.
+     */
+    _updateCommonUniforms(shader) {
+      super._updateCommonUniforms(shader);
+      // Read only by the coloration program; the other two ignore a uniform they do not declare.
+      shader.uniforms[COLOR_REF] = colorRef(this[COLOR_TIERS]);
+
+      const level = this[LEVEL];
+      if (level === undefined) return;
+      // The inner zone is Foundry's `bright`; the outer band is its `dim` (§3.2.1).
+      shader.uniforms.brightLevelCorrection = this.constructor.getCorrectedLevel(level);
+      shader.uniforms.dimLevelCorrection = this.constructor.getCorrectedLevel(
+        this[BAND_LEVEL] ?? level
+      );
+
+      // §6.2.9: the corrections above stay set for the relative path, Foundry's own.
+      const tiers = this[TIERS];
+      if (tiers && absolute()) applyAbsoluteZones(shader, tiers);
+    }
+
+    /**
+     * @override
+     * Force hard edges when this source is one piece of a split cell.
+     *
+     * @see HARD_EDGES: two halves that each fade at the cut leave a seam.
+     */
+    _initializeSoftEdges() {
+      super._initializeSoftEdges();
+
+      // Undo the complete-circle exemption for a clipped source: `shape` is unclipped, so a bitten
+      // light still reads as a circle and its cut would get no feather. Other gates stand.
+      if (this[RENDER_SHAPE]) {
+        this._flags.renderSoftEdges =
+          canvas.performance?.lightSoftEdges === true && !this.isPreview;
+      }
+
+      if (this[HARD_EDGES]) this._flags.renderSoftEdges = false;
+    }
+
+    /**
+     * @override
+     * Scale the darkness layer's alpha to render a *partial* darkening.
+     *
+     * @remarks
+     * The darkness shader ignores lighting levels (`point-darkness-source.mjs:206-213`), so alpha
+     * is the dial. Applied here, leaving `data.alpha` authored.
+     */
+    _updateDarknessUniforms() {
+      super._updateDarknessUniforms?.();
+      const u = this.layers?.darkness?.shader?.uniforms;
+      if (!u) return;
+
+      // Put back the vision mode's color adjustment (`render/desaturate.mjs`), except on an
+      // animation-only source (§6.2.6), which is not a darkness.
+      if ("saturation" in u) u.saturation = this[DARK_ANIMATION] ? 0 : currentSaturation();
+
+      const strength = this[STRENGTH];
+      if (strength === undefined) return;
+
+      // Animation only: neutralize the darkening. The identity of `finalColor *= mix(color, color *
+      // 0.33, darknessLevel) * colorationAlpha` (`darkness-lighting.mjs:119`) is white at alpha 1.
+      // `strength` pulls the color from white toward its authored value.
+      if (this[DARK_ANIMATION]) {
+        // What `super` just wrote: a fresh array each call, so nothing compounds.
+        const tint = Math.clamp(strength, 0, 1);
+        const rgb = u.color ?? [1, 1, 1];
+        u.color = [
+          1 + (rgb[0] - 1) * tint,
+          1 + (rgb[1] - 1) * tint,
+          1 + (rgb[2] - 1) * tint,
+        ];
+        u.colorationAlpha = 1;
+        return;
+      }
+
+      u.colorationAlpha = this.data.alpha * 2 * Math.clamp(strength, 0, 1);
+    }
+
+    /**
+     * @override
+     * Wrap whichever shader class was chosen, rather than replacing it.
+     *
+     * @remarks
+     * An animation's `darknessShader` supersedes the default (`rendered-effect-source.mjs:278`).
+     */
+    _configureShaders() {
+      const shaders = super._configureShaders();
+      if (!isDesaturationEnabled()) return shaders;
+      for (const [layer, shader] of Object.entries(shaders)) {
+        if (layer === "darkness") shaders[layer] = withDesaturation(shader);
+      }
+      return shaders;
+    }
+
+    /**
+     * @override
+     * Withhold the mesh when the source is hidden, or when the observer cannot perceive
+     * darkness as darkness at all.
+     *
+     * @see HIDDEN: the only reliable way to stop a darkness source drawing.
+     *
+     * @remarks
+     * The second condition is blindsight, per source (`observerIgnoresDarkness`, §4.5.3).
+     */
+    _drawMesh(layerId) {
+      const suppressed = layerId === "darkness" && observerIgnoresDarkness(this);
+      if (!this[HIDDEN] && !suppressed) return super._drawMesh(layerId);
+      const mesh = this.layers?.[layerId]?.mesh;
+      if (mesh) mesh.visible = mesh.renderable = false;
+      return null;
+    }
+
+    /**
+     * @override
+     * Compute the clipped polygon, but do not install it as `shape`.
+     *
+     * @see RENDER_SHAPE: `shape` also drives `testPoint` and the visibility mask.
+     */
+    _createShapes() {
+      super._createShapes();
+      this[RENDER_SHAPE] = null;
+
+      // Synthetic sources carry their own geometry already; clipping them again applies the cell
+      // to itself. Their holes are `pool.fill`'s to set.
+      if (isSynthetic(this)) return;
+      this[RENDER_HOLES] = null;
+
+      const clip = this[CLIP];
+      if (!clip || (clip.points?.length ?? 0) < 6) return;
+
+      // Darkness draws from `_visualShape ?? shape` (`point-darkness-source.mjs:165`),
+      // so clip whichever it will actually use.
+      const base = this._visualShape ?? this.shape;
+      if (!base?.applyConstraint) return;
+
+      // A new polygon keeping `config` and `bounds` (`source-polygon.mjs:222`); never mutate in place,
+      // the model holds the original.
+      this[RENDER_SHAPE] = base.applyConstraint(clip);
+      // The holes need no constraint: the cell they were cut from lies inside the swept shape.
+      this[RENDER_HOLES] = this[CLIP_HOLES]?.length ? this[CLIP_HOLES] : null;
+    }
+
+    /**
+     * @override
+     * Mesh the clipped polygon rather than `shape`.
+     *
+     * @remarks
+     * Swapping the field around `super` keeps Foundry's meshing, padded darkness included.
+     */
+    _updateGeometry() {
+      const render = this[RENDER_SHAPE];
+      // A cell with holes, drawn whole rather than cut into pieces (§6.2.1), real or synthetic; or
+      // one a darkness cut, whose color fades past the cut. The real source draws that fade for
+      // all its pieces, so a clone never has a bite.
+      const holes = this[RENDER_HOLES] ?? [];
+      const bite = render ? (this[CLIP_BITE] ?? null) : null;
+      if (!this.constructor.pf1LightingDarkness && meshLight(this, render ?? this.shape, holes, bite)) return;
+      if ((holes.length || bite) && meshCut(this, render ?? this.shape, holes, bite)) return;
+      if (this[DARK_FADE] && meshFaded(this, render ?? this._visualShape ?? this.shape)) return;
+      if (!render) return super._updateGeometry();
+
+      const shape = this.shape;
+      const visual = this._visualShape;
+      try {
+        this.shape = render;
+        this._visualShape = null;
+        super._updateGeometry();
+      } finally {
+        this.shape = shape;
+        this._visualShape = visual;
+      }
+    }
+  };
 }

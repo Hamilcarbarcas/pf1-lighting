@@ -378,7 +378,7 @@ function ambientDomains(scale, base) {
         next.push({
           tier: areas.foldTier(domain.tier, area),
           paths: inside,
-          // Decides `hardEdge`: a drawn region is sharp, a §3.4 spill band soft.
+          // A §3.4 spill band's cells carry `spill`.
           derived: domain.derived || area.derived === true,
         });
       }
@@ -639,6 +639,95 @@ function partitionSpent(spent) {
 }
 
 /**
+ * What one recompute works from, shared by its phases.
+ *
+ * @typedef {object} ComputeContext
+ * @property {Cell[]} cells  Filled in phase order
+ * @property {boolean} filter  The `tight` bounds pre-filter (§9.6)
+ * @property {object[]} emitters  Every light with a shape, global illumination excluded
+ * @property {object|null} ambient  Global illumination's emitter
+ * @property {number} sceneTier  The scene's ambient tier
+ * @property {object|null} domains  Its split by §10.7 areas, `null` with none
+ */
+
+/** On `shape`, so the fast path never builds a Clipper path. */
+const hasShape = (e) => e.shape?.points?.length > 0;
+
+/**
+ * Emit a ground fill with its holes intact, unsplit: an ambient cell is a mesh (§7.0), and earcut
+ * takes holes natively. Splitting it left full-width cuts across the map. One cell per outer ring,
+ * holes assigned by containment.
+ *
+ * @param {ComputeContext} ctx
+ */
+function pushAmbient(ctx, paths, emitter, tier, spill = false) {
+  // §4.4c: an `ambient` cell is the ground itself. `tier` stays the base for bands and transforms.
+  const seen = lowLightAmbient(tier);
+  for (const { outer, holes } of groupRings(toPolygons(paths))) {
+    ctx.cells.push({
+      kind: "ambient",
+      polygon: outer,
+      holes,
+      // For the painter: §3.4's bands get a wider feather than ordinary ground.
+      spill,
+      emitter,
+      suppressor: null,
+      emission: null,
+      tier: seen,
+    });
+  }
+}
+
+/**
+ * The ambient tier a light's zones stand on, for `levels.levelForTier`: one tier per emitter,
+ * from its origin (§6.3). With the scene's tier inside an area, `levelForTier`'s `UNLIT`
+ * shortcut stops firing and zones double-count.
+ *
+ * @param {ComputeContext} ctx
+ * @param {object|null} emitter
+ * @returns {number}
+ */
+function baseFor(ctx, emitter) {
+  // No areas: `sceneTier` is right.
+  if (!ctx.domains) return ctx.sceneTier;
+  // The origin, as `registry.markOriginSuppression` reads it.
+  const x = emitter?.source?.x;
+  const y = emitter?.source?.y;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return ctx.sceneTier;
+  return areas.ambientTierAt({ x, y }, ctx.sceneTier);
+}
+
+/**
+ * A light that nothing removes light from: its own outline, by identity, which tells `clip.assign`
+ * this is not a clip.
+ *
+ * @param {ComputeContext} ctx
+ */
+function pushWholeLight(ctx, emitter) {
+  ctx.cells.push({
+    kind: "clip",
+    polygon: emitter.shape,
+    emitter,
+    suppressor: null,
+    emission: emitter.emission,
+    clipped: false,
+    base: baseFor(ctx, emitter),
+  });
+}
+
+/**
+ * One cell per source piece of `paths`.
+ *
+ * @param {ComputeContext} ctx
+ */
+function pushPieces(ctx, kind, paths, emitter, suppressor, emission, tier, clipped = false, bite = null) {
+  const base = baseFor(ctx, emitter);
+  for (const { polygon, whole } of sourcePieces(paths)) {
+    ctx.cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base, bite });
+  }
+}
+
+/**
  * Compute the whole-scene cell decomposition.
  *
  * @param {object} [options]
@@ -652,36 +741,6 @@ export function compute({ filter = true } = {}) {
   holeCount = 0;
   droppedHoles = 0;
 
-  const cells = [];
-
-  /**
-   * Emit a ground fill with its holes intact, unsplit: an ambient cell is a mesh (§7.0), and earcut
-   * takes holes natively. Splitting it left full-width cuts across the map. One cell per outer ring,
-   * holes assigned by containment.
-   */
-  const emitAmbient = (paths, emitter, tier, hardEdge = false, spill = false) => {
-    // §4.4c: an `ambient` cell is the ground itself. `tier` stays the base for bands and transforms.
-    const seen = lowLightAmbient(tier);
-    for (const { outer, holes } of groupRings(toPolygons(paths))) {
-      cells.push({
-        kind: "ambient",
-        polygon: outer,
-        holes,
-        // For the painter: §3.4's bands get a wider feather than ordinary ground.
-        spill,
-        emitter,
-        suppressor: null,
-        emission: null,
-        tier: seen,
-        // Ambient-area cells are never feathered: a region boundary is a wall (§6.4.2a).
-        hardEdge,
-      });
-    }
-  };
-
-  // On `shape`, so the fast path never builds a Clipper path.
-  const hasShape = (e) => e.shape?.points?.length > 0;
-
   // Global illumination stays out of the emitter loop but has a `shape` (the scene rect), so
   // `ambient.path()` works. `activeEmitters`: a light put out at its origin has no cells (§3.3.1).
   const all = registryEmitters();
@@ -691,102 +750,120 @@ export function compute({ filter = true } = {}) {
   // Strongest first, for `carveRegions`.
   const suppressors = [...registrySuppressors()].filter(hasShape).sort((a, b) => b.level - a.level);
 
-  // The scene's ambient tier, and its split by §10.7 areas (`null` with none).
   const sceneTier = ambientTier();
   const domains = ambientDomainsCached(SCALE, sceneTier);
 
-  /**
-   * The ambient tier a light's zones stand on, for `levels.levelForTier`: one tier per emitter,
-   * from its origin (§6.3). With the scene's tier inside an area, `levelForTier`'s `UNLIT`
-   * shortcut stops firing and zones double-count.
-   */
-  const baseFor = (emitter, fallback) => {
-    // No areas: `sceneTier` is right.
-    if (!domains) return fallback;
-    // The origin, as `registry.markOriginSuppression` reads it.
-    const x = emitter?.source?.x;
-    const y = emitter?.source?.y;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return fallback;
-    return areas.ambientTierAt({ x, y }, fallback);
-  };
+  /** @type {ComputeContext} */
+  const ctx = { cells: [], filter, emitters, ambient, sceneTier, domains };
 
-  // --- No suppressors: every emitter renders untouched, with no Clipper op and no path built. The
-  //     source's own polygon is the cell. ---
-  if (!suppressors.length) {
-    for (const emitter of emitters) {
-      cells.push({
-        kind: "clip",
-        polygon: emitter.shape,
-        emitter,
-        suppressor: null,
-        emission: emitter.emission,
-        clipped: false,
-        base: baseFor(emitter, sceneTier),
-      });
-    }
-    // Nothing governs any part of the scene: the ambient cell is the scene rect, no Clipper.
-    if (!domains) {
-      const B = groundBrightness(ambient);
-      const rect = canvas?.dimensions?.sceneRect;
-      // Painted even when fully dark (§7.0 step 6).
-      if (rect) {
-        cells.push({
-          kind: "ambient",
-          polygon: rect.toPolygon(),
-          emitter: ambient,
-          suppressor: null,
-          emission: null,
-          // §4.4c, as `emitAmbient` applies it; this branch builds its cell inline.
-          tier: lowLightAmbient(tierOf(B)),
-        });
-      }
-    } else {
-      // Ambient areas (§10.7), each already its painted shape.
-      for (const domain of domains.list) {
-        if (!domainNeedsCell(domain.tier, sceneTier)) continue;
-        emitAmbient(domain.paths, ambient, domain.tier, !domain.derived, domain.derived);
-      }
-    }
-    // Band overlaps (§3.2.1), once per domain since a band raises from its ground. Self-cancels
-    // below two bands.
-    const soloStacks = [];
-    if (!domains) soloStacks.push(...emitStacks(emitters, sceneTier, []));
-    else {
-      for (const domain of domains.list) {
-        soloStacks.push(...emitStacks(emitters, domain.tier, outsideOf(domain, SCALE)));
-      }
-    }
-    for (const cell of soloStacks) cells.push(cell);
-
-    return finish(stampDomains(cells, domains, sceneTier), t0, {
-      filtered: filter,
-      emitters: emitters.length,
-      suppressors: 0,
-      stacks: soloStacks.length,
-      // Distinct ambient tiers; 0 means no §10.7 area.
-      domains: domains?.list.length ?? 0,
-      ambientB: ambient ? +ambient.brightnessAt().toFixed(3) : 0,
-    });
-  }
+  if (!suppressors.length) return computeUnsuppressed(ctx, t0);
 
   const carved = carveRegions(suppressors);
   const regions = resolveRegions(carved.regions, emitters);
+  const spent = pushLightCells(ctx, carved, regions);
+
+  // The whole effective region, nothing subtracted: blocked emitters contribute nothing, survivors
+  // stand on it (§4.1).
+  const ambientB = ambient ? ambient.brightnessAt() : 0;
+  const regionParts = pushDarkCells(ctx, regions, ambientB);
+
+  // The complement of the effective regions, so a daylight-cancelled slice stays lit. Unioned once.
+  const governed = union(regions.map((r) => r.effective).filter((p) => p.length).flat());
+
+  // Darkness regions are grounds too (§4.1.1a), for stamping only. Same op count with no darkness.
+  const ground = groundDomains(domains, regionParts, governed, sceneTier);
+
+  pushOpenGround(ctx, governed);
+
+  const stacks = stackCells(ctx, governed, spent, regionParts);
+  for (const cell of stacks) ctx.cells.push(cell);
+
+  return finish(stampDomains(ctx.cells, ground, sceneTier), t0, {
+    filtered: filter,
+    emitters: emitters.length,
+    suppressors: suppressors.length,
+    regions: regions.length,
+    stacks: stacks.length,
+    domains: domains?.list.length ?? 0,
+    // Distinct ground tiers, regions included.
+    grounds: ground?.list.length ?? 0,
+    ambientB: +ambientB.toFixed(3),
+  });
+}
+
+/**
+ * {@link compute} with no suppressor: every emitter renders untouched, with no Clipper op and no
+ * path built. The source's own polygon is the cell.
+ *
+ * @param {ComputeContext} ctx
+ * @param {number} t0
+ */
+function computeUnsuppressed(ctx, t0) {
+  const { cells, filter, emitters, ambient, sceneTier, domains } = ctx;
+
+  for (const emitter of emitters) pushWholeLight(ctx, emitter);
+
+  // Nothing governs any part of the scene: the ambient cell is the scene rect, no Clipper.
+  if (!domains) {
+    const B = groundBrightness(ambient);
+    const rect = canvas?.dimensions?.sceneRect;
+    // Painted even when fully dark (§7.0 step 6).
+    if (rect) {
+      cells.push({
+        kind: "ambient",
+        polygon: rect.toPolygon(),
+        emitter: ambient,
+        suppressor: null,
+        emission: null,
+        // §4.4c, as `pushAmbient` applies it; this branch builds its cell inline.
+        tier: lowLightAmbient(tierOf(B)),
+      });
+    }
+  } else {
+    // Ambient areas (§10.7), each already its painted shape.
+    for (const domain of domains.list) {
+      if (!domainNeedsCell(domain.tier, sceneTier)) continue;
+      pushAmbient(ctx, domain.paths, ambient, domain.tier, domain.derived);
+    }
+  }
+
+  // Band overlaps (§3.2.1), once per domain since a band raises from its ground. Self-cancels
+  // below two bands.
+  const soloStacks = [];
+  if (!domains) soloStacks.push(...emitStacks(emitters, sceneTier, []));
+  else {
+    for (const domain of domains.list) {
+      soloStacks.push(...emitStacks(emitters, domain.tier, outsideOf(domain, SCALE)));
+    }
+  }
+  for (const cell of soloStacks) cells.push(cell);
+
+  return finish(stampDomains(cells, domains, sceneTier), t0, {
+    filtered: filter,
+    emitters: emitters.length,
+    suppressors: 0,
+    stacks: soloStacks.length,
+    // Distinct ambient tiers; 0 means no §10.7 area.
+    domains: domains?.list.length ?? 0,
+    ambientB: ambient ? +ambient.brightnessAt().toFixed(3) : 0,
+  });
+}
+
+/**
+ * Each light's `clip` cells: its outline, less the regions that block it and any darkness it
+ * cancelled. No second cell where an emitter survives: it stands on the region's `dark` ground.
+ *
+ * @param {ComputeContext} ctx
+ * @param {{regions: object[]}} carved
+ * @param {object[]} regions
+ * @returns {{emitter: object, paths: object[]}[]} Where each canceller is spent (§4.1.2): an
+ *   annihilated light has no `clip` cell and no term in a band sum. Empty with no canceller.
+ */
+function pushLightCells(ctx, carved, regions) {
+  const spent = [];
   const cache = new Map();
 
-  const emit = (kind, paths, emitter, suppressor, emission, tier, clipped = false, bite = null) => {
-    const base = baseFor(emitter, sceneTier);
-    for (const { polygon, whole } of sourcePieces(paths)) {
-      cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base, bite });
-    }
-  };
-
-  /**
-   * Where each canceller is spent (§4.1.2): an annihilated light has no `clip` cell and no term in
-   * a band sum. Empty with no canceller.
-   */
-  const spent = [];
-
-  for (const emitter of emitters) {
+  for (const emitter of ctx.emitters) {
     const path = emitter.path(SCALE);
     const box = boundsOf(path);
     const { union: blocked, boxes } = classifyRegions(emitter, regions, cache);
@@ -809,35 +886,32 @@ export function compute({ filter = true } = {}) {
 
     const remove = [...blocked, ...selfCancelled];
 
-    if (!remove.length || (filter && !selfCancelled.length && !touchesAny(box, boxes))) {
-      // Nothing removes light from this emitter: its own outline, by identity, which tells
-      // `clip.assign` this is not a clip.
-      cells.push({
-        kind: "clip",
-        polygon: emitter.shape,
-        emitter,
-        suppressor: null,
-        emission: emitter.emission,
-        clipped: false,
-        base: baseFor(emitter, sceneTier),
-      });
+    if (!remove.length || (ctx.filter && !selfCancelled.length && !touchesAny(box, boxes))) {
+      pushWholeLight(ctx, emitter);
     } else {
       const lit = withoutSlivers(difference([path], remove));
       // What was taken, for the light's color to fade into (`render/cut-feather.mjs`); only here is a
       // darkness's cut distinguishable from an area seam.
       const rings = lit.length ? toPolygons(difference([path], lit)) : [];
       const bite = rings.length ? { rings, outline: emitter.shape } : null;
-      emit("clip", lit, emitter, null, emitter.emission, undefined, true, bite);
+      pushPieces(ctx, "clip", lit, emitter, null, emitter.emission, undefined, true, bite);
     }
-
-    // No second cell where this emitter survives: it stands on the region's `dark` ground.
   }
 
-  // --- Fill, per region. ---
-  //
-  // The whole effective region, nothing subtracted: blocked emitters contribute nothing, survivors
-  // stand on it (§4.1).
-  const ambientB = ambient ? ambient.brightnessAt() : 0;
+  return spent;
+}
+
+/**
+ * The `dark` fill of each region: the transformed ambient, one cell per domain the region crosses.
+ *
+ * @param {ComputeContext} ctx
+ * @param {object[]} regions
+ * @param {number} ambientB  Global illumination's brightness
+ * @returns {{tier: number, paths: object[], suppressor: object}[]} The ground each region
+ *   produced, as a domain for {@link groundDomains}
+ */
+function pushDarkCells(ctx, regions, ambientB) {
+  const { domains, ambient } = ctx;
 
   // Each domain's ground before any suppressor (§10.7): a darkness reduces the ambient where it
   // stands. `null` with no areas, or with global light off.
@@ -846,7 +920,6 @@ export function compute({ filter = true } = {}) {
       ? domains.list.map((d) => ({ paths: d.paths, B: tierCeiling(d.tier) }))
       : null;
 
-  // The ground each region produced, as a domain for {@link groundDomains}.
   const regionParts = [];
 
   for (const region of regions) {
@@ -860,51 +933,67 @@ export function compute({ filter = true } = {}) {
       const B = applyTransform(ambientB, region.suppressor.transform, floor);
       const tier = resolveTier(B, { floor });
       // `clipped: true`: always a Clipper product.
-      emit("dark", fill, null, region.suppressor, null, tier, true);
+      pushPieces(ctx, "dark", fill, null, region.suppressor, null, tier, true);
       regionParts.push({ tier, paths: fill, suppressor: region.suppressor });
       continue;
     }
 
-    // One `dark` cell per domain the region crosses.
     for (const base of domainBases) {
       const part = intersection(fill, base.paths);
       if (!part.length) continue;
       const B = applyTransform(base.B, region.suppressor.transform, floor);
       const tier = resolveTier(B, { floor });
-      emit("dark", part, null, region.suppressor, null, tier, true);
+      pushPieces(ctx, "dark", part, null, region.suppressor, null, tier, true);
       regionParts.push({ tier, paths: part, suppressor: region.suppressor });
     }
   }
 
-  // --- `ambient`: everywhere a suppressor does not govern. DESIGN.md §7.0. ---
-  //
-  // The complement of the effective regions, so a daylight-cancelled slice stays lit. Unioned once.
-  const governed = union(regions.map((r) => r.effective).filter((p) => p.length).flat());
+  return regionParts;
+}
 
-  // Darkness regions are grounds too (§4.1.1a), for stamping only. Same op count with no darkness.
-  const ground = groundDomains(domains, regionParts, governed, sceneTier);
+/**
+ * `ambient` cells: everywhere a suppressor does not govern. DESIGN.md §7.0.
+ *
+ * @param {ComputeContext} ctx
+ * @param {object[]} governed  The union of every region's effective paths
+ */
+function pushOpenGround(ctx, governed) {
+  const { ambient, sceneTier, domains } = ctx;
 
   if (!domains) {
     // No `ambientB > 0` guard (§7.0 step 6): `MIN_COLOR` meshes need an opaque base.
     const rect = ambientDomain(SCALE);
     if (rect?.length) {
       const open = governed.length ? difference([rect], governed) : [rect];
-      emitAmbient(open, ambient, tierOf(groundBrightness(ambient)));
+      pushAmbient(ctx, open, ambient, tierOf(groundBrightness(ambient)));
     }
-  } else {
-    // The same complement, per domain (§10.7).
-    for (const domain of domains.list) {
-      if (!domainNeedsCell(domain.tier, sceneTier)) continue;
-      const open = governed.length ? difference(domain.paths, governed) : domain.paths;
-      // Hard unless the domain owes its tier to a computed area.
-      if (open.length) emitAmbient(open, ambient, domain.tier, !domain.derived, domain.derived);
-    }
+    return;
   }
 
-  // --- `stack`: where two or more relative bands overlap. DESIGN.md §3.2.1. ---
-  //
-  // Open ground, once per domain, less what a suppressor governs; cancelled ground differs only in
-  // its emitter list (§4.1.2).
+  // The same complement, per domain (§10.7).
+  for (const domain of domains.list) {
+    if (!domainNeedsCell(domain.tier, sceneTier)) continue;
+    const open = governed.length ? difference(domain.paths, governed) : domain.paths;
+    // Hard unless the domain owes its tier to a computed area.
+    if (open.length) pushAmbient(ctx, open, ambient, domain.tier, domain.derived);
+  }
+}
+
+/**
+ * `stack` cells: where two or more relative bands overlap. DESIGN.md §3.2.1.
+ *
+ * Open ground, once per domain, less what a suppressor governs; cancelled ground differs only in
+ * its emitter list (§4.1.2). Inside the regions, survivors only (`contest`'s `over`), from the
+ * reduced ground (§4.1.1a).
+ *
+ * @param {ComputeContext} ctx
+ * @param {object[]} governed
+ * @param {{emitter: object, paths: object[]}[]} spent  From {@link pushLightCells}
+ * @param {object[]} regionParts  From {@link pushDarkCells}
+ * @returns {Cell[]}
+ */
+function stackCells(ctx, governed, spent, regionParts) {
+  const { emitters, sceneTier, domains } = ctx;
   const cancelled = spent.length ? partitionSpent(spent) : [];
   const cancelledGround = cancelled.flatMap((part) => part.paths);
 
@@ -927,7 +1016,6 @@ export function compute({ filter = true } = {}) {
     }
   }
 
-  // Inside the regions, survivors only (`contest`'s `over`), from the reduced ground (§4.1.1a).
   for (const part of regionParts) {
     const isEligible = eligibilityFn(part.suppressor.eligibility);
     const survivors = emitters.filter((e) => !isEligible(e, part.suppressor));
@@ -936,19 +1024,7 @@ export function compute({ filter = true } = {}) {
     stacks.push(...emitStacks(survivors, part.tier, outsideOf(part, SCALE), false));
   }
 
-  for (const cell of stacks) cells.push(cell);
-
-  return finish(stampDomains(cells, ground, sceneTier), t0, {
-    filtered: filter,
-    emitters: emitters.length,
-    suppressors: suppressors.length,
-    regions: regions.length,
-    stacks: stacks.length,
-    domains: domains?.list.length ?? 0,
-    // Distinct ground tiers, regions included.
-    grounds: ground?.list.length ?? 0,
-    ambientB: +ambientB.toFixed(3),
-  });
+  return stacks;
 }
 
 /* -------------------------------------------- */

@@ -216,29 +216,90 @@ export function rebuild({ force = false } = {}) {
   const t0 = performance.now();
   // The ambient rung every relative band raises from (§3.2.1).
   const sceneTier = tierOf(current.stats.ambientB ?? 0);
+  // Sources whose clip or look changed, re-initialized below.
+  const restage = new Set();
 
   pool.begin();
+  const lights = drawLights(current.cells, sceneTier, restage);
+  const reduced = drawReduced(current.cells, sceneTier);
+  const stacked = drawStacks(current.cells, sceneTier);
+  // `ambient` and `dark` ground goes to the texture, observer-relative (§4.3): `render/paint.mjs`.
+  const takeover = ambientTakeover.isEnabled();
+  const darkness = drawDarkness(current.cells, sceneTier, restage, takeover);
+  pool.finish();
 
-  // --- `clip`: by emitter, since a cell may be several rings (§6.2.1) and a source holds one shape. ---
-  const byEmitter = new Map();
-  for (const cell of current.cells) {
-    if (cell.kind !== "clip" || !cell.emitter) continue;
-    const list = byEmitter.get(cell.emitter) ?? [];
+  // §7.0, §4.3: the ground's tiers, clamped for whoever is looking. Forced: the field just changed.
+  const painted = tierPaint.repaint({ force: true })?.painted ?? 0;
+
+  // Re-run `_createShapes` on the sources whose clip changed, by `initialize()` with no data
+  // (`base-effect-source.mjs:206-224`). Not `initializeLighting`, whose hook calls this again.
+  const tBuild = performance.now();
+  for (const source of restage) source.initialize();
+  const tRestage = performance.now();
+  // The re-mesh reallocated those shapes; adopt them (`field.resync`).
+  if (restage.size) field.resync();
+  // `refreshVision`: the erase meshes' blend is assigned in a visibility refresh.
+  canvas.perception.update({ refreshLighting: true, refreshVision: takeover });
+
+  lastStats = {
+    ms: +(performance.now() - t0).toFixed(2),
+    clipped: lights.clipped,
+    clones: lights.clones,
+    reduced,
+    // §3.2.1: clones drawn for band overlaps (per clone, not region).
+    stacked,
+    fills: darkness.fills,
+    darkClones: darkness.darkClones,
+    // §7.0: `dark` cells handed to the texture.
+    darkCells: darkness.darkCells,
+    // `ambient` plus `dark` cells painted; zero with the takeover on is a model question.
+    painted,
+    blanked: darkness.blanked,
+    // §9.5: how much of a rebuild is `source.initialize()`.
+    restaged: restage.size,
+    restageMs: +(tRestage - tBuild).toFixed(2),
+    buildMs: +(tBuild - t0).toFixed(2),
+    pool: pool.stats(),
+  };
+  Hooks.callAll(REBUILT_HOOK, lastStats);
+  return lastStats;
+}
+
+/** Group cells by a key, in first-seen order. */
+function groupBy(cells, keyOf) {
+  const groups = new Map();
+  for (const cell of cells) {
+    const key = keyOf(cell);
+    if (!key) continue;
+    const list = groups.get(key) ?? [];
     list.push(cell);
-    byEmitter.set(cell.emitter, list);
+    groups.set(key, list);
   }
+  return groups;
+}
+
+/**
+ * `clip` cells: each light's real source takes its largest piece, and the rest become clones.
+ * Grouped by emitter, since a cell may be several rings (§6.2.1) and a source holds one shape.
+ *
+ * @param {Cell[]} cells
+ * @param {number} sceneTier
+ * @param {Set<object>} restage  Collects sources to re-initialize
+ * @returns {{clipped: number, clones: number}}
+ */
+function drawLights(cells, sceneTier, restage) {
+  const byEmitter = groupBy(cells, (cell) => (cell.kind === "clip" ? cell.emitter : null));
 
   let clones = 0;
   const touched = new Set();
-  const restage = new Set();
 
-  for (const [emitter, cells] of byEmitter) {
+  for (const [emitter, emitterCells] of byEmitter) {
     const source = emitter.source;
     touched.add(source);
 
     // Largest piece to the real source; the rest become clones, animated alike (§6.2.4). A holed ring
     // is drawn whole (§6.2.1).
-    const units = drawUnits(cells);
+    const units = drawUnits(emitterCells);
     const [primaryUnit, ...rest] = units;
     const primary = primaryUnit.cell;
     // Holes and a darkness's cut need hard edges too: the soft-edge passes cannot take holes, and the
@@ -275,7 +336,7 @@ export function rebuild({ force = false } = {}) {
     for (const { cell, polygon, holes } of rest) {
       clones++;
       const zones = zonesFor(cell);
-      const clone = pool.fill({
+      pool.fill({
         kind: "light",
         polygon,
         holes,
@@ -311,9 +372,19 @@ export function rebuild({ force = false } = {}) {
     if (clip.setHidden(entry.source, true)) restage.add(entry.source);
   }
 
-  // --- `reduced`: the emitter's own geometry at a lowered set tier (§3.2.1). ---
+  return { clipped: byEmitter.size, clones };
+}
+
+/**
+ * `reduced` cells: the emitter's own geometry at a lowered set tier (§3.2.1).
+ *
+ * @param {Cell[]} cells
+ * @param {number} sceneTier
+ * @returns {number} Clones drawn
+ */
+function drawReduced(cells, sceneTier) {
   let reduced = 0;
-  for (const cell of current.cells) {
+  for (const cell of cells) {
     if (cell.kind !== "reduced" || !cell.emitter) continue;
     reduced++;
     const base = cell.base ?? sceneTier;
@@ -335,16 +406,24 @@ export function rebuild({ force = false } = {}) {
       look: cell.emitter.source.data,
     });
   }
+  return reduced;
+}
 
-  // --- `stack`: a band overlap, drawn by cloning its lights. §3.2.1. ---
-  //
-  // Only with lights off the texture; otherwise `render/light-ramps.stackRampFor` draws it. One
-  // clone per emitter, at its own origin, radii, and attenuation with the band raised, so
-  // `MAX_COLOR` gives `max(falloff_i)` plus the rung and matches the curve outside.
+/**
+ * `stack` cells: a band overlap, drawn by cloning its lights. §3.2.1.
+ *
+ * Only with lights off the texture; otherwise `render/light-ramps.stackRampFor` draws it. One
+ * clone per emitter, at its own origin, radii, and attenuation with the band raised, so
+ * `MAX_COLOR` gives `max(falloff_i)` plus the rung and matches the curve outside.
+ *
+ * @param {Cell[]} cells
+ * @param {number} sceneTier
+ * @returns {number} Clones drawn
+ */
+function drawStacks(cells, sceneTier) {
+  if (!showStacks() || lightRamps.isEnabled()) return 0;
   let stacked = 0;
-  const drawStacks = showStacks() && !lightRamps.isEnabled();
-  for (const cell of current.cells) {
-    if (!drawStacks) break;
+  for (const cell of cells) {
     if (cell.kind !== "stack" || !cell.emitters?.length) continue;
     const base = cell.base ?? sceneTier;
     const band = levelForTier(cell.tier, base);
@@ -372,47 +451,48 @@ export function rebuild({ force = false } = {}) {
       });
     }
   }
+  return stacked;
+}
 
-  // `ambient` and `dark` ground goes to the texture, observer-relative (§4.3): `render/paint.mjs`.
-  const takeover = ambientTakeover.isEnabled();
-
-  // --- `dark`: the region a suppressor governs. ---
-  //
-  // Its tier goes to the texture. Its darkness source is clipped to the region for Supernatural
-  // Dark's violet and a chosen animation only ({@link darkeningPlan}).
-  const bySuppressor = new Map();
-  for (const cell of current.cells) {
-    if (cell.kind !== "dark" || !cell.suppressor) continue;
-    const list = bySuppressor.get(cell.suppressor) ?? [];
-    list.push(cell);
-    bySuppressor.set(cell.suppressor, list);
-  }
+/**
+ * `dark` cells: the region a suppressor governs.
+ *
+ * Its tier goes to the texture. Its darkness source is clipped to the region for Supernatural
+ * Dark's violet and a chosen animation only ({@link darkeningPlan}).
+ *
+ * @param {Cell[]} cells
+ * @param {number} sceneTier
+ * @param {Set<object>} restage  Collects sources to re-initialize
+ * @param {boolean} takeover  Global illumination's takeover, for the `darkCells` count
+ * @returns {{fills: number, darkClones: number, darkCells: number, blanked: number}}
+ */
+function drawDarkness(cells, sceneTier, restage, takeover) {
+  const bySuppressor = groupBy(cells, (cell) => (cell.kind === "dark" ? cell.suppressor : null));
 
   let fills = 0;
   let darkClones = 0;
   let darkCells = 0;
   let blanked = 0;
   const litSuppressors = new Set();
-  const ambientTier = sceneTier;
 
   // Every piece a darkness source draws. The violet fades at its edge but not where another piece
   // carries it on, so each is told the rest (`clip.setFade`).
   const violet = [];
-  for (const [suppressor, cells] of bySuppressor) {
-    for (const cell of cells) {
-      const { strength, animationOnly } = darkeningPlan(ambientTier, cell.tier ?? TIER.DARK, suppressor.source);
+  for (const [suppressor, suppressorCells] of bySuppressor) {
+    for (const cell of suppressorCells) {
+      const { strength, animationOnly } = darkeningPlan(sceneTier, cell.tier ?? TIER.DARK, suppressor.source);
       if (animationOnly || (strength > 0)) violet.push(cell.polygon);
     }
   }
   const others = (polygon) => violet.filter((other) => other !== polygon);
 
-  for (const [suppressor, cells] of bySuppressor) {
+  for (const [suppressor, suppressorCells] of bySuppressor) {
     const source = suppressor.source;
     litSuppressors.add(source);
 
-    cells.sort((a, b) => area(b.polygon) - area(a.polygon));
-    const [primary, ...rest] = cells;
-    const plan = darkeningPlan(ambientTier, primary.tier ?? TIER.DARK, source);
+    suppressorCells.sort((a, b) => area(b.polygon) - area(a.polygon));
+    const [primary, ...rest] = suppressorCells;
+    const plan = darkeningPlan(sceneTier, primary.tier ?? TIER.DARK, source);
     const drawn = plan.animationOnly || plan.strength > 0;
 
     // Almost every darkness lands here: only Supernatural Dark is drawn by its source.
@@ -426,7 +506,7 @@ export function rebuild({ force = false } = {}) {
     clip.setHidden(source, !drawn);
 
     for (const cell of rest) {
-      const clonePlan = darkeningPlan(ambientTier, cell.tier ?? TIER.DARK, source);
+      const clonePlan = darkeningPlan(sceneTier, cell.tier ?? TIER.DARK, source);
       // Decide before filling: a filled darkness clone that is not drawn would be a black disc (§6.2.3).
       if (!(clonePlan.animationOnly || clonePlan.strength > 0)) continue;
 
@@ -446,7 +526,7 @@ export function rebuild({ force = false } = {}) {
     }
 
     // Counted here only for the readout; the painting itself is `render/paint.mjs`.
-    if (takeover) darkCells += cells.filter((cell) => cell.tier !== undefined).length;
+    if (takeover) darkCells += suppressorCells.filter((cell) => cell.tier !== undefined).length;
   }
 
   // A suppressor with no `dark` cell was wholly cancelled: stop it painting.
@@ -458,43 +538,7 @@ export function rebuild({ force = false } = {}) {
     clip.setHidden(entry.source, true);
   }
 
-  pool.finish();
-
-  // §7.0, §4.3: the ground's tiers, clamped for whoever is looking. Forced: the field just changed.
-  const painted = tierPaint.repaint({ force: true })?.painted ?? 0;
-
-  // Re-run `_createShapes` on the sources whose clip changed, by `initialize()` with no data
-  // (`base-effect-source.mjs:206-224`). Not `initializeLighting`, whose hook calls this again.
-  const tBuild = performance.now();
-  for (const source of restage) source.initialize();
-  const tRestage = performance.now();
-  // The re-mesh reallocated those shapes; adopt them (`field.resync`).
-  if (restage.size) field.resync();
-  // `refreshVision`: the erase meshes' blend is assigned in a visibility refresh.
-  canvas.perception.update({ refreshLighting: true, refreshVision: takeover });
-
-  lastStats = {
-    ms: +(performance.now() - t0).toFixed(2),
-    clipped: byEmitter.size,
-    clones,
-    reduced,
-    // §3.2.1: clones drawn for band overlaps (per clone, not region).
-    stacked,
-    fills,
-    darkClones,
-    // §7.0: `dark` cells handed to the texture.
-    darkCells,
-    // `ambient` plus `dark` cells painted; zero with the takeover on is a model question.
-    painted,
-    blanked,
-    // §9.5: how much of a rebuild is `source.initialize()`.
-    restaged: restage.size,
-    restageMs: +(tRestage - tBuild).toFixed(2),
-    buildMs: +(tBuild - t0).toFixed(2),
-    pool: pool.stats(),
-  };
-  Hooks.callAll(REBUILT_HOOK, lastStats);
-  return lastStats;
+  return { fills, darkClones, darkCells, blanked };
 }
 
 /** Drop every clip and park every pooled source, restoring stock rendering. */

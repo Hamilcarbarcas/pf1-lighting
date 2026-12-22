@@ -19,7 +19,6 @@
  *
  * ```
  *   7      the sky                  (bottom; shows only where a roof skips the ground, §6.2.12)
- *   6      the seam backstop        (retired, see darkness-texture.backstopFor)
  *   4‥5    §3.4 spill gradients     (brighter spill sorts later, so it wins an overlap)
  *   2‥3    ordinary ground cells    (a partition, so their order among themselves is moot)
  *   1      light contributions      MIN_COLOR: brightest wins
@@ -41,7 +40,6 @@ let built = null;
  * each mesh's brightest level. The whole ladder is defined here.
  */
 export const GRADIENT_SORT = 4;
-export const BACKSTOP_SORT = 6;
 
 /**
  * The sky: a scene-wide mesh at the outdoor ambient level, drawn first. Visible only under a roof,

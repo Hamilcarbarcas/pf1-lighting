@@ -30,7 +30,6 @@
  * Other passes composite on top; `render/darkness-shaders.mjs` owns the order:
  *
  * ```
- *   6      seam backstop            (retired; see backstopFor)
  *   4‥5    §3.4 spill gradients
  *   2‥3    these meshes             GROUND_SORT + level
  *   1      light contributions      MIN_COLOR: brightest wins
@@ -62,7 +61,6 @@ import {
   union,
 } from "../geometry.mjs";
 import {
-  BACKSTOP_SORT,
   GROUND_ELEVATION,
   GROUND_SORT,
   SKY_ELEVATION,
@@ -110,9 +108,6 @@ let used = 0;
 /** Cells the level merge collapsed on the last paint. See {@link mergeByLevel}. */
 let merged = 0;
 
-/** Whether the last paint added a seam backstop. See {@link backstopFor}. */
-let backstopped = false;
-
 /** The level the last paint gave the sky, or null for none. See {@link skyRegion}. */
 let skyLevel = null;
 
@@ -120,29 +115,9 @@ let skyLevel = null;
 /*  Ground softening (§6.4.2, §6.4.5)           */
 /* -------------------------------------------- */
 
-/**
- * Blur passes per axis for the retired ground blur, as core's darkness mesh
- * (`adjust-darkness-level.mjs:71`). Unused since §6.4.3.
- */
-const BLUR_QUALITY = 2;
-
 /*
  * A §3.4 spill band is not blurred: it is a gradient mesh (`render/gradient.mjs`, §7.0 step 5).
  */
-
-/**
- * Detach any blur left on a ground mesh, and keep the one on its erase partner in step.
- *
- * @remarks
- * The ground blur is retired (§6.4.3): a mesh's alpha fade can soften a boundary between two
- * levels but never invent one between them, and §6.4.4 blurs the composited field instead.
- */
-function syncFilter(entry) {
-  const dl = entry.dl;
-  if (dl && !dl._destroyed && dl.filters?.length) dl.filters = null;
-
-  syncEraseFilter(entry);
-}
 
 /**
  * Soften the reveal boundary. DESIGN.md §6.4.5.
@@ -300,21 +275,18 @@ function mergeByLevel(cells) {
     if (!(cell?.polygon?.points?.length >= 6)) continue;
     if (cell.tier === undefined) continue;
     const { level, erase } = darknessFor(cell.tier);
-    // Part of the key: a hard-edged and a feathered cell are two treatments.
-    const hardEdge = cell.hardEdge === true;
-    const key = `${level}|${hardEdge ? 1 : 0}`;
-    let group = groups.get(key);
-    if (!group) groups.set(key, (group = { level, erase, hardEdge, cells: [] }));
+    let group = groups.get(level);
+    if (!group) groups.set(level, (group = { level, erase, cells: [] }));
     group.cells.push(cell);
   }
 
   const out = [];
   for (const group of groups.values()) {
-    const { level, erase, hardEdge } = group;
+    const { level, erase } = group;
 
     if (group.cells.length === 1) {
       const cell = group.cells[0];
-      out.push({ outer: cell.polygon, holes: cell.holes ?? [], level, erase, hardEdge });
+      out.push({ outer: cell.polygon, holes: cell.holes ?? [], level, erase });
       continue;
     }
 
@@ -322,7 +294,7 @@ function mergeByLevel(cells) {
     for (const cell of group.cells) paths.push(...cellPaths(cell));
     // `union` is `pftNonZero` over outers and opposite-wound holes: a hole survives unless filled.
     for (const ring of groupRings(fromClipperPaths(union(paths), CLIPPER_SCALE))) {
-      out.push({ outer: ring.outer, holes: ring.holes, level, erase, hardEdge });
+      out.push({ outer: ring.outer, holes: ring.holes, level, erase });
     }
   }
   return out;
@@ -365,49 +337,7 @@ function eraseUnion(regions) {
     level,
     erase: true,
     eraseOnly: true,
-    hardEdge: false,
   }));
-}
-
-/**
- * A scene-wide region at the darkest level present, to sit under every seam. Retired.
- *
- * @remarks
- * It filled the seam two separately blurred meshes left between them. With the ground opaque to its
- * edges (§6.4.3) and covering the scene rect (§7.0 step 6) there is no seam, so this returns null;
- * the rest is kept for reading before a per-mesh filter returns. Never `erase`, never a claimant.
- *
- * @param {{level: number}[]} regions
- * @returns {object|null}
- */
-function backstopFor(regions) {
-  return null;
-  // eslint-disable-next-line no-unreachable
-  if (regions.length < 2) return null;
-  // Every region hard-edged: nothing is blurred.
-  if (regions.every((region) => region.hardEdge)) return null;
-
-  let level = -Infinity;
-  for (const region of regions) if (region.level > level) level = region.level;
-  // One level: {@link mergeByLevel} has made it one region.
-  if (regions.every((region) => region.level === level)) return null;
-
-  const rect = canvas?.dimensions?.sceneRect;
-  if (!rect) return null;
-
-  return {
-    outer: new PIXI.Polygon([
-      rect.x, rect.y,
-      rect.x + rect.width, rect.y,
-      rect.x + rect.width, rect.y + rect.height,
-      rect.x, rect.y + rect.height,
-    ]),
-    holes: [],
-    level,
-    erase: false,
-    backstop: true,
-    hardEdge: false,
-  };
 }
 
 /**
@@ -436,14 +366,12 @@ function skyRegion(tier) {
     holes: [],
     level,
     erase,
-    backstop: false,
-    hardEdge: true,
     sky: true,
   };
 }
 
 /**
- * Detach and unregister an entry's blur filter.
+ * Detach and unregister an entry's erase blur.
  *
  * @remarks
  * `Canvas#blurFilters` is a `Set` the canvas walks on every zoom to rescale each member
@@ -456,15 +384,6 @@ function dropFilter(entry) {
     if (entry.il && !entry.il._destroyed) entry.il.filters = null;
     entry.eraseBlur = null;
   }
-  if (!entry?.blur) return;
-  canvas?.blurFilters?.delete(entry.blur);
-  if (entry.dl && !entry.dl._destroyed) entry.dl.filters = null;
-  try {
-    entry.blur.destroy();
-  } catch {
-    /* already gone with the renderer */
-  }
-  entry.blur = null;
 }
 
 /**
@@ -479,7 +398,7 @@ export function refreshFilters() {
   let touched = 0;
   for (const entry of pool) {
     if (entry.dl?._destroyed) continue;
-    syncFilter(entry);
+    syncEraseFilter(entry);
     touched++;
   }
   // The gradient meshes share the setting and the container: one refresh, no racing hooks.
@@ -613,14 +532,8 @@ function create(index) {
     holes: 0,
     geometry,
     bounds: new PIXI.Rectangle(),
-    /** The retired ground blur; never set now, cleared by {@link dropFilter}. */
-    blur: null,
-    /** Is this the scene-wide seam backstop rather than a region? {@link backstopFor} */
-    backstop: false,
     /** Is this the sky, the one mesh that reaches a roof? {@link skyRegion} */
     sky: false,
-    /** Is this boundary architecture rather than a light falloff? */
-    hardEdge: false,
   };
   entry.stub = regionStub(entry);
 
@@ -637,7 +550,7 @@ function create(index) {
     mesh.shader.mode = MODE_OVERRIDE;
     mesh.visible = false;
   }
-  syncFilter(entry);
+  syncEraseFilter(entry);
 
   dlContainer.addChild(entry.dl);
   ilContainer.addChild(entry.il);
@@ -674,10 +587,8 @@ function park(entry) {
   entry.level = null;
   entry.erase = false;
   // Per-entry state is cleared so `refreshFilters` never reads a parked entry's old role.
-  entry.backstop = false;
   entry.sky = false;
   entry.eraseOnly = false;
-  entry.hardEdge = false;
   entry.dl.visible = false;
   entry.il.visible = false;
   // Invisible is not enough: see {@link PARKED_MODIFIER}.
@@ -720,32 +631,28 @@ export function setEraseDisabled(disabled) {
 
 export const isEraseDisabled = () => eraseDisabled;
 
-function apply(
-  entry, outer, holes, level, erase, backstop = false, hardEdge = false, sky = false, eraseOnly = false
-) {
+function apply(entry, outer, holes, level, erase, sky = false, eraseOnly = false) {
   if (eraseDisabled) erase = false;
   entry.active = true;
-  // Empty for the backstop, the sky, and an erase-only entry: `testPoint` answers from `rings`, and a
-  // scene-wide claimant would answer `getDarknessLevel` where no cell covers the point.
-  entry.rings = backstop || sky || eraseOnly ? [] : holes?.length ? [outer, ...holes] : [outer];
+  // Empty for the sky and an erase-only entry: `testPoint` answers from `rings`, and a scene-wide
+  // claimant would answer `getDarknessLevel` where no cell covers the point.
+  entry.rings = sky || eraseOnly ? [] : holes?.length ? [outer, ...holes] : [outer];
   entry.level = level;
   entry.erase = erase;
-  entry.backstop = backstop;
+  // Assigned unconditionally, like every per-entry flag of a pooled entry.
   entry.sky = sky;
   entry.eraseOnly = eraseOnly;
-  // Assigned unconditionally, like every per-entry flag of a pooled entry.
-  entry.hardEdge = hardEdge;
 
   setGeometry(entry, outer, holes);
 
   // For an entry created before the field blur was on. After `erase`, which it reads.
-  syncFilter(entry);
+  syncEraseFilter(entry);
 
   // An erase-only entry carries the illumination mesh alone; see {@link eraseUnion}.
   entry.dl.visible = !eraseOnly;
   entry.dl.shader.modifier = level;
   // Draw order (`render/darkness-shaders.mjs`, §7.0 step 6), descending: the biggest draws first.
-  entry.dl.shader.sortLevel = sky ? SKY_SORT : backstop ? BACKSTOP_SORT : GROUND_SORT + level;
+  entry.dl.shader.sortLevel = sky ? SKY_SORT : GROUND_SORT + level;
   // `getDarknessLevel` reads the uniform, which `_preRender` writes only on draw (`effects.mjs:395`).
   entry.dl.shader.uniforms.darknessLevel = level;
 
@@ -796,11 +703,6 @@ export function paint(cells, { sky } = {}) {
   for (const region of regions) region.erase = false;
   regions.push(...erased);
 
-  // Retired: null ({@link backstopFor}).
-  const backstop = backstopFor(regions);
-  if (backstop) regions.push(backstop);
-  backstopped = !!backstop;
-
   const skyward = skyRegion(sky);
   if (skyward) regions.push(skyward);
   skyLevel = skyward?.level ?? null;
@@ -815,8 +717,6 @@ export function paint(cells, { sky } = {}) {
       region.holes,
       region.level,
       region.erase,
-      region.backstop,
-      region.hardEdge,
       region.sky === true,
       region.eraseOnly === true
     );
@@ -837,7 +737,6 @@ export function clear() {
   for (const entry of pool) park(entry);
   used = 0;
   merged = 0;
-  backstopped = false;
   skyLevel = null;
   refresh();
 }
@@ -1008,8 +907,6 @@ export function status(x, y) {
     painted: used,
     // Cells the level merge collapsed; inside an umbra, normally several.
     merged,
-    // Always false: the backstop is retired.
-    backstopped,
     // §6.2.12: what a light-restricting roof reads. Null means no sky was painted, and a roof then
     // shows the container's clear color rather than the outdoor tier.
     sky: skyLevel,
@@ -1019,11 +916,8 @@ export function status(x, y) {
     // Above zero: the ambient complement is one mesh with holes.
     holes: pool.reduce((sum, e) => sum + (e.active ? e.holes : 0), 0),
     triangles: pool.reduce((sum, e) => sum + (e.active ? e.triangles : 0), 0),
-    // Zero: the ground's softening is the container blur, reported by `render.blur()`.
-    blurred: pool.filter((e) => e.active && e.dl?.filters?.length).length,
     // §6.4.5: should equal `erasing` while the field blur is on.
     eraseBlurred: pool.filter((e) => e.active && e.il?.filters?.length).length,
-    blurStrength: pool.find((e) => e.blur)?.blur?.blur ?? null,
     stageScale: canvas?.stage?.scale?.x ?? null,
     blurRegistered: canvas?.blurFilters?.size ?? null,
     dlChildren: canvas?.effects?.illumination?.darknessLevelMeshes?.children?.length ?? null,
