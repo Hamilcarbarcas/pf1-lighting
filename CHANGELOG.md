@@ -7,7 +7,7 @@
   release body. If no matching section exists, the release fails.
 -->
 
-## [Unreleased]
+## [0.3.1] - 2026-12-23
 
 ### Changed
 - Loads faster: the console diagnostics and benchmarks are fetched only when a GM first calls one.
