@@ -1,6 +1,6 @@
 # PF1 Lighting
 
-A complete overhaul of foundry's lighting system to match pathfinder 1e's rules on lighting.
+A complete overhaul of Foundry's lighting system to match Pathfinder 1e's rules on lighting.
 
 **Manifest URL:** `https://github.com/Hamilcarbarcas/pf1-lighting/releases/latest/download/module.json`
 
@@ -15,17 +15,16 @@ A complete overhaul of foundry's lighting system to match pathfinder 1e's rules 
     - [Discrete levels](#discrete-levels)
     - [Umbras](#umbras)
     - [Vision mode reworks](#vision-mode-reworks)
-      - [Sightless](#sightless)
   - [Light sources](#light-sources)
     - [Darkness sources](#darkness-sources)
   - [Presets](#presets)
   - [Light effects](#light-effects)
-    - [The token light button](#the-token-light-button)
-    - [The tile light button](#the-tile-light-button)
-    - [The light badge](#the-light-badge)
+    - [Quick Light Settings](#quick-light-settings)
+      - [Tile lights](#tile-lights)
+    - [Light badges](#light-badges)
     - [Fuel](#fuel)
     - [Light on an item](#light-on-an-item)
-    - [What is lit on this scene](#what-is-lit-on-this-scene)
+    - [Light Effects Menu](#light-effects-menu)
   - [Overlapping increases](#overlapping-increases)
   - [Ambient lighting changes](#ambient-lighting-changes)
     - [Interior regions](#interior-regions)
@@ -84,7 +83,7 @@ based on line of sight or invisibility.
 All lighting is built on these levels. Light sources can set or increase levels, darkness sources can
 set or reduce levels.
 
-Light levels are absolute brightness, not a brightening effect. In core foundry, lights become brighter
+Light levels are absolute brightness, not a brightening effect. In core Foundry, lights become brighter
 or dimmer based on global illumination levels (bright light in a dark scene is darker than bright light
 in a bright scene). Now each level has a set brightness, and global illumination instead sets the
 baseline level for the scene.
@@ -105,13 +104,13 @@ This behavior can be turned off via `Magical darkness casts shadows` in the mod 
 ### Vision mode reworks
 
 - **Darkvision** reveals all areas of non-magical darkness within its radius and renders them in
-greyscale
+grayscale
 - **Low-Light Vision** multiplies the radius of all light sources by the configured multiplier and 
 reads ambient dim light as normal light ("Characters with low-light vision can see outdoors on a 
 moonlit night as well as they can during the day"). LLV no longer multiplies the radius of darkness
 sources.
 - **Blindsight** reveals all areas of magical or non-magical darkness within its radius and renders
-them in greyscale. This is an additive reveal - a blindsighted creature still sees lit areas at any 
+them in grayscale. This is an additive reveal - a blindsighted creature still sees lit areas at any 
 distance in normal color. Blindsight is not suppressed by the blinded condition.
 - **True Seeing** reveals all areas regardless of light level within its radius, rendering them normally.
 - **See in Darkness** reveals all areas in view regardless of light level, rendering them normally.
@@ -119,7 +118,7 @@ distance in normal color. Blindsight is not suppressed by the blinded condition.
 areas.
 - **Sightless** blocks all vision provided by sight. This includes normal vision, darkvision, low-light
 vision, true seeing, see invisibility and see in darkness. Any sight provided by other senses (such 
-as blindsight) is provided in greyscale, like darkvision provides.
+as blindsight) is provided in grayscale, like darkvision provides.
 
 ## Light sources
 Light sources now have a **Lighting Configuration** section. Some existing controls have been moved 
@@ -179,7 +178,7 @@ Darkness sources spread their effect the same way light sources do - they are bl
 block light just as a light source is. They are similarly not visible when outside a token's vision.
 A darkness source does not show up in a token's fog as they do in core Foundry.
 
-Animations for darkness sources render, but not do not blend as well as in core Foundry.
+Animations for darkness sources render, but do not blend as well as in core Foundry.
 
 ## Presets
 
@@ -219,21 +218,21 @@ they will not be replaced or updated when the mod updates.
 Token or object based lighting that can be driven by light producing items in a token's inventory.
 These settings do not interfere with any configuration in the token's settings.
 
-With **Wall Height** installed, a light effect on a token shines from the token's height, so walls
-lower than the token don't block it.
+With [PF1 Cover and Sight](https://github.com/Hamilcarbarcas/pf1-cover-and-sight) installed, a light effect
+on a token shines from the token's height, so walls lower than the token don't block it.
 
 ### Quick Light Settings
 
 Adds a **light bulb** button to the HUD of tokens.
 
 - **Left-Click** opens the light effect selector, or disables any current light sources if active.
-- **Right-click** opens the selector whether or not something is already lit, allowing to hot-swap
+- **Right-click** opens the selector whether or not something is already lit, allowing you to hot-swap
 between lighting effects.
 
 The selector lists **light sources on that actor** with the fuel remaining beside each. A source you 
-have no fuel for is shown but greyed outn.
+have no fuel for is shown but grayed out.
 
-While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is greyed out; everything in the list is lightable.
+While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is grayed out; everything in the list is lightable.
 
 A GM gets one extra row at the top, **Any light source…**, which offers every preset and ignores inventory 
 and fuel entirely.
@@ -243,7 +242,7 @@ An actor carrying nothing that gives light gets no button for non-GMs.
 #### Tile lights
 
 A GM gets the same **Quick Light** button on a tile's HUD. It lists every preset and functions the 
-same as the any light source option on actors.
+same as the **Any light source…** option on actors.
 
 The light moves, rotates, copies, and is deleted with the tile. While the tile is hidden it gives no light;
 the same goes for a hidden token's light effects. An invisible token still gives light.
@@ -330,7 +329,7 @@ has a **Light level** dropdown - Bright, Normal, Dim or Dark - in place of Found
 
 ![Scene Lighting Controls](assets/scene-lighting.png)
 
-**lighting controls** now has four buttons to set the ambient level - *Set ambient light to Bright / 
+**Lighting controls** now has four buttons to set the ambient level - *Set ambient light to Bright / 
 Normal / Dim / Dark* - replacing Foundry's *Transition to Daylight* and *Transition to Darkness*. 
 They change the scene instantaneously rather than as a gradual transition.
 
@@ -343,9 +342,9 @@ A scene with **darkness locked** shows no buttons, as Foundry refuses changes to
 Added a new **region** behavior, **Restrict Global Illumination**, allowing modification of the ambient
 lighting conditions within its area with options for **Light Level** and **Mode**.
 
- - **Maxium** sets a the selected light level as the region's ceiling, blocking ambient light from
+ - **Maximum** sets the selected light level as the region's ceiling, blocking ambient light from
  increasing it beyond this level
- - **Minimum** sets the selected light level as the region's floor, blocking ambient light from
+ - **Minimum** sets the selected light level as the region's floor, preventing ambient light from
  reducing it beyond this level
  - **Set to** overrides the scene's ambient light within the region, setting it to the selected light
  level instead.
@@ -355,7 +354,7 @@ lighting conditions within its area with options for **Light Level** and **Mode*
 This region behavior only impacts the ambient light level, and has no effect on any light or darkness
 sources within it.
 
-Core's own *Adjust Darkness Level* behavior is untested will likely currently not behave well with this 
+Core's own *Adjust Darkness Level* behavior is untested and will likely not behave well with this 
 mod.
 
 #### Light spill
@@ -368,7 +367,7 @@ proximity*.
 
 This light spreads from an opening rather than providing sharp lines the way normal light sources do.
 It will spread around corners and fill the space, reducing in brightness the further it gets from its
-source, more closely mirroring natural difused light.
+source, more closely mirroring natural diffused light.
 
 - A darkness over the window dims what comes through it.
 - If the ambient light is not brighter than the room, light spill is not computed.
@@ -419,7 +418,7 @@ a wall" (GM only).
 ![Light Level Tooltip With Explainer](assets/tooltip-explain.png)
 
 The tooltip reports what the view shows rather than what the scene holds, so ground the viewer 
-cannot see reads **Dark** — a wall between the viewer and a point hides its light level the same way 
+cannot see reads **Dark**: a wall between the viewer and a point hides its light level the same way 
 a magical darkness lowers it.
 
 Hovering a token also shows its name. If a player does not have permission to read the nameplate of a 
@@ -481,7 +480,7 @@ torches - and an untouched world tracks that list as the mod changes it.
 
 | Field | What it does |
 | --- | --- |
-| **Item name** | Matched against the item's name, ignoring capitalisation |
+| **Item name** | Matched against the item's name, ignoring capitalization |
 | **Also called** | Other names for the same thing, separated by semicolons |
 | **Light preset** | What it gives off |
 | **Fuel** | The item consumed while it burns, and how long one of them lasts |
@@ -499,11 +498,10 @@ ignores the list entirely - see [Light on an item](#light-on-an-item).
 
 You can add, duplicate, delete, and rename presets here. **Edit light** opens Foundry's own light
 configuration sheet for the selected preset, so a preset can hold everything a placed light can -
-radii, angle, rotation, colour, animation, and every advanced option - alongside this module's own
+radii, angle, rotation, color, animation, and every advanced option - alongside this module's own
 **Lighting Configuration** section.
 
-Position fields are hidden, since a preset is not anywhere: coordinates and elevation, and the
-elevation row Wall Height adds when it is installed.
+Position fields (coordinates and elevation) are hidden, since a preset is not anywhere.
 
 Changes made in that sheet are held in the preset window and are only written when you press
 **Save** there.

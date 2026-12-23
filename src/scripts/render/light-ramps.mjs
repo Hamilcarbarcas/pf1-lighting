@@ -558,7 +558,7 @@ function stackCacheKey(cell, base) {
  * What this cell is being painted **on top of**, as the viewer sees it. DESIGN.md §4.4c.
  *
  * @remarks
- * Low-light vision paints ambient Dim as Normal (`field.emitAmbient`), so the picture's ground can
+ * Low-light vision paints ambient Dim as Normal (`field.pushAmbient`), so the picture's ground can
  * differ from `cell.base`. `baseAmbient === false` is a suppressor's ground, which §4.4c does not
  * lift (`registry.lowLightAmbient`).
  */

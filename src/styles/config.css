@@ -250,6 +250,12 @@
   display: none !important;
 }
 
+/* Range Top, a placement field added by pf1-cover-and-sight. By selector rather than class: its row
+ * is added in the render hook, after the preset sheet has marked its own rows. */
+.application.pf1-lighting-preset-light .form-group:has([name="flags.pf1-cover-and-sight.rangeTop"]) {
+  display: none !important;
+}
+
 /* -------------------------------------------- */
 /*  The Token HUD light button                  */
 /* -------------------------------------------- */

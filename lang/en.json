@@ -40,7 +40,7 @@
       },
       "movementPerceptionStep": {
         "Name": "Vision update interval while moving",
-        "Hint": "How often, in milliseconds, a moving token's vision and light update, at most. The token itself still moves at full frame rate, and other tokens check whether they can be seen in turn. If updates are slow on a busy scene they space out on their own. Higher is smoother, with the edge of vision and light trailing a little further behind. 0 updates every frame and checks every token, as Foundry does by default."
+        "Hint": "The longest time, in milliseconds, between vision and light updates for a moving token. Larger values prevent expensive lighting updates from reducing framerates, but cause fewer updates of vision during movement and can cause vision to appear to lag behind movement. Low values reduce the apparent lag but reduce framerates when updates are slow. 0 updates vision and light at every frame of movement (as Foundry does by default)."
       },
       "readoutEnabled": {
         "Name": "Show light level",

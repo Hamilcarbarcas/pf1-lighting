@@ -797,12 +797,12 @@ export function registerHooks() {
   for (const type of ["Token", "Tile", "Region"]) {
     Hooks.on(`update${type}`, (doc, changed) => {
       if (touchesEffects(changed) || touchesPresence(type, changed)) sync();
-      // Position, size, texture scale and token height (eye height, §12.4.1; still under the
-      // wall-height flag scope). A region moves through its shapes.
+      // Position, size, texture scale and token height (eye height, §12.4.1; a
+      // pf1-cover-and-sight flag). A region moves through its shapes.
       else if ("x" in changed || "y" in changed || "rotation" in changed ||
                "shapes" in changed || "elevation" in changed ||
                "width" in changed || "height" in changed || "texture" in changed ||
-               foundry.utils.hasProperty(changed, "flags.wall-height.tokenHeight")) {
+               foundry.utils.hasProperty(changed, "flags.pf1-cover-and-sight.tokenHeight")) {
         markMoved(doc);
       }
     });

@@ -1,4 +1,4 @@
-# PF1 Lighting — API
+# PF1 Lighting: API
 
 ```js
 const api = game.modules.get("pf1-lighting")?.api;
@@ -45,7 +45,7 @@ Tiers cross the boundary as **ordered numbers**, so `>=` means what it looks lik
 | | |
 | --- | --- |
 | `api.TIER` | `{ SUPERNATURAL_DARK: 0, DARK: 1, DIM: 2, NORMAL: 3, BRIGHT: 4 }` |
-| `api.tierName(tier)` | The module's own name for a tier — `api.tierName(2)` is `"Dim"`. `null` for an unknown value |
+| `api.tierName(tier)` | The module's own name for a tier: `api.tierName(2)` is `"Dim"`. `null` for an unknown value |
 
 
 # Subjects and shapes
@@ -65,9 +65,9 @@ Anywhere a point or a token is taken:
 | You have | Accepted |
 | --- | --- |
 | `{ x, y }` or `{ x, y, elevation }` | ✅ |
-| A `Token` (canvas placeable) | ✅ — its centre |
-| A `TokenDocument` (what a hook hands you) | ✅ — resolved to its placeable |
-| A token id string | ✅ — looked up on the current canvas |
+| A `Token` (canvas placeable) | ✅ (its center) |
+| A `TokenDocument` (what a hook hands you) | ✅ (resolved to its placeable) |
+| A token id string | ✅ (looked up on the current canvas) |
 
 Elevation is carried and ignored; the model is flat.
 
@@ -78,7 +78,7 @@ All three return a `TIER` value, or an array of them.
 
 | Function | What it answers |
 | --- | --- |
-| `api.brightnessAt(point)` | The tier at a point, god's-eye — the map's own light level, what a GM sees |
+| `api.brightnessAt(point)` | The tier at a point, god's-eye: the map's own light level, what a GM sees |
 | `api.brightnessAt(point, { observer })` | The tier that creature can **see by** there, clamped by any magical darkness between the two |
 | `api.brightnessOf(token, { sample, observer })` | The tier a token is standing in |
 | `api.brightnessInSquare(point, { observer })` | The grid square containing the point, evaluated by the same rule a token gets |
@@ -86,21 +86,21 @@ All three return a `TIER` value, or an array of them.
 `observer` asks a different question rather than refining the first:
 
 ```js
-api.brightnessAt(p)                       // 4 — the room is brightly lit
-api.brightnessAt(p, { observer: rogue })  // 1 — the rogue is looking through magical darkness
+api.brightnessAt(p)                       // 4: the room is brightly lit
+api.brightnessAt(p, { observer: rogue })  // 1: the rogue is looking through magical darkness
 ```
 
 
 # Sampling
 
-`api.SAMPLE` is `{ CENTER: "center", MIN: "min", MAX: "max", MAJORITY: "majority" }` – how a subject occupying more than one
-square resolves to a single tier. Accepted by `brightnessOf`, `perceive` and `perceivedBy` — a grid
-square has one centre, so `brightnessInSquare` has nothing to sample.
+`api.SAMPLE` is `{ CENTER: "center", MIN: "min", MAX: "max", MAJORITY: "majority" }`: how a subject occupying more than one
+square resolves to a single tier. Accepted by `brightnessOf`, `perceive` and `perceivedBy`. A grid
+square has one center, so `brightnessInSquare` has nothing to sample.
 
 | `sample` | Rule | Use for |
 | --- | --- | --- |
-| `"majority"` (default) | The highest tier more than half of its sample points reach: the centre and four points halfway to the corners, or for a token larger than one square, every occupied square's centre plus its centre | Everything ordinary: attacks, stealth, the readout, the light-level target |
-| `"center"` | The token's centre point | Matches a grid square |
+| `"majority"` (default) | The highest tier more than half of its sample points reach: the center and four points halfway to the corners, or for a token larger than one square, every occupied square's center plus its center | Everything ordinary: attacks, stealth, the readout, the light-level target |
+| `"center"` | The token's center point | Matches a grid square |
 | `"min"` | The darkest square the token occupies | The hider's rule |
 | `"max"` | The brightest square it occupies | The spotter's rule |
 
@@ -116,7 +116,7 @@ the game.
 | `api.perceivedBy(observed, { observers, sample })` | A record per candidate observer, those that **can** see first, brightest perception first within that |
 
 `perceivedBy` defaults `observers` to every other token on the scene with sight enabled. Narrow it
-yourself — which NPCs are entitled to notice is a table question.
+yourself: which NPCs are entitled to notice is a table question.
 
 Two options make `perceive` cheaper when asking about many tokens at once:
 
@@ -132,7 +132,7 @@ api.perceivedAlong(observed, points, { observers })
 ```
 
 Which points of a path each observer could have seen the token at: the question a stealth check
-asks about a move, not just where the token ended up. `points` are the token's centre positions
+asks about a move, not just where the token ended up. `points` are the token's center positions
 along the path (`{x, y, elevation?}`; a missing elevation takes the token's current one).
 `observers` defaults as in `perceivedBy`. Added after version 1 shipped; feature-detect with
 `api.perceivedAlong !== undefined`.
@@ -158,7 +158,7 @@ than `perceivedBy`.
 | --- | --- |
 | `observer`, `observed` | The two `Token`s |
 | `visible` | Boolean: would core draw the token, judged with its own tolerance (a quarter of the token's smaller side) |
-| `reason` | Which sense did it — the first mode that succeeded, or `null` |
+| `reason` | Which sense did it: the first mode that succeeded, or `null` |
 | `reasons` | *Every* mode that would have succeeded, in core's own order |
 | `tier` | The tier the observer perceives the target at |
 | `tierName` | Its English name |
@@ -166,10 +166,10 @@ than `perceivedBy`.
 | `blinded` | Whether the observer's vision source is blinded |
 | `distance` | In scene units, to 2dp |
 | `losBlocked` | Whether a wall is between them |
-| `ephemeral` | The observer had no live vision source, so one was built for the question — also the expensive path |
+| `ephemeral` | The observer had no live vision source, so one was built for the question. Also the expensive path |
 
 Known `reason` values include `basicSight` (where PF1 puts darkvision, and where blindsight rides in),
-`lightPerception`, `feelTremor`, `seeInvisibility`, and `visionLight` — a vision-granting light source,
+`lightPerception`, `feelTremor`, `seeInvisibility`, and `visionLight`: a vision-granting light source,
 which core tests before any detection mode; it has no mode id and no observer, so it reveals to
 everyone equally.
 
@@ -180,7 +180,7 @@ everyone equally.
 | `api.registerLightIndependentMode(id)` | Declares a detection mode as ignoring light, and returns the full set |
 
 `lightIndependent` is what a stealth pass branches on. Nothing on a `DetectionMode` declares it, so
-this is a registry. An unregistered id answers `null`, not `false` — *this sense ignores light* and
+this is a registry. An unregistered id answers `null`, not `false`: *this sense ignores light* and
 *we have never heard of this sense* are different answers.
 
 
@@ -193,7 +193,7 @@ this is a registry. An unregistered id answers `null`, not `false` — *this sen
 | `api.sceneTierUpdate(tier)` | The update `setSceneTier` would write, as a flat object, or `null` for a tier a scene can't hold. For adding the tier to an update of your own. Does **not** check the darkness lock |
 
 `Scene#_preUpdate` silently deletes `environment.darknessLevel` from an update when the lock is set,
-so the refusal is the only honest answer. The lock means frozen, not "ignore the clock" — a locked
+so the refusal is the only honest answer. The lock means frozen, not "ignore the clock": a locked
 scene cannot be changed from the dropdown either.
 
 
@@ -209,7 +209,7 @@ effects can be stacked on a single target.
 | `await api.lights.clear(anchor, ref)` | Remove an effect. `ref` is an id **or** `{ source: uuid }`. Returns how many came off |
 | `await api.lights.clearAll(anchor)` | Remove every effect. Returns how many were removed |
 | `api.lights.list(anchor)` | The effect records currently on an anchor |
-| `await api.lights.place(point, options)` | Create an `AmbientLight`. **Not an effect** — see below |
+| `await api.lights.place(point, options)` | Create an `AmbientLight`. **Not an effect**, see below |
 | `api.lights.isLit(item)` | `true` while an item burns: a token HUD light burns as it, or an effect names it as `source` |
 | `api.lights.isLightItem(item)` | `true` for an item this module can light: the light-items table names it, or it carries its own lit light |
 
@@ -224,7 +224,7 @@ Every field is optional.
 
 | Field | |
 | --- | --- |
-| `preset` | A key from the preset table — `"torch"`, `"darkness"`, `"daylight"`… Resolved **once**, at call time |
+| `preset` | A key from the preset table: `"torch"`, `"darkness"`, `"daylight"`… Resolved **once**, at call time |
 | `light` | `LightData` overrides on top of the preset: `{ bright, dim, color, angle, negative, … }`. Radii in scene units |
 | `config` | Module overrides: `{ kind, level, emitTier, steps, cap, cancelsDarkness, transform, floor }` |
 | `label` | What the effect is called in readouts. Defaults to the preset's label |
@@ -244,7 +244,7 @@ if (state) await api.lights.apply(actor, { preset: "light", source: item.uuid, l
 else await api.lights.clear(actor, { source: item.uuid });
 ```
 
-An effect whose `source` no longer resolves — the item deleted, the owning buff switched off — is
+An effect whose `source` no longer resolves (the item deleted, the owning buff switched off) is
 removed by a GM-side sweep on world load and on scene change. An effect with **no** `source` is never
 swept and lasts until something clears it.
 
@@ -255,7 +255,7 @@ can light their own character and cannot light an NPC. A refusal is a warning no
 `null` return, never a silent no-op.
 
 To light something the caller does not own, raise a prompt for a GM instead of calling `apply`. An
-item with an on-use light descriptor already does this — the chat card carries the button.
+item with an on-use light descriptor already does this: the chat card carries the button.
 
 **Every write is performed by the active GM.** With no GM connected nothing happens and the caller is
 told. Records live in a document flag, so the single writer also keeps two clients'
@@ -267,7 +267,7 @@ read-modify-writes from overwriting each other.
 await api.lights.place({ x, y }, { preset: "torch" });   // → the AmbientLightDocument
 ```
 
-Creates an ordinary `AmbientLight` on the scene — permanent, selectable, and editable in the light
+Creates an ordinary `AmbientLight` on the scene: permanent, selectable, and editable in the light
 config sheet. It is not an effect: it has no anchor, carries no `source`, and does not appear in
 `list`. GM only.
 
@@ -495,14 +495,14 @@ Hooks.on("pf1-lighting.sceneTierChanged", (scene, tier, previous) => {
 });
 ```
 
-Fires only when the level changes rung, from any source — the scene config dropdown, a
+Fires only when the level changes rung, from any source: the scene config dropdown, a
 lighting-control button, or `setSceneTier`.
 
 
 # Cost
 
 **`perceive` and `perceivedBy` cost a polygon sweep per observer that is not currently a vision
-source** — which is most NPCs, since Foundry only builds vision for tokens the current user controls.
+source**, which is most NPCs, since Foundry only builds vision for tokens the current user controls.
 The API builds a throwaway source, never registered on the canvas, and reports `ephemeral: true` when
 it did. Affordable once per die roll for a scene's worth of NPCs; too slow on a movement hook.
 
@@ -534,7 +534,7 @@ for (const w of watchers) {
   console.log(
     `${w.observer.name} sees ${w.observed.name} via ${w.reason}` +
     ` at ${w.tierName}, ${w.distance} ft` +
-    (concealed ? " — but it is dark enough to hide in" : "")
+    (concealed ? ", but it is dark enough to hide in" : "")
   );
 }
 ```

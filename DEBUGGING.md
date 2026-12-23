@@ -4,7 +4,7 @@ Reference for `game.pf1Lighting`, the module's console surface.
 
 > `game.pf1Lighting` is a **debug** surface. It logs to `console.error`, its fields change whenever
 > a diagnosis needs them, and several entries hand back live internal objects. Do not build a module
-> on it — [API.md](API.md) is the half that promises not to move.
+> on it; [API.md](API.md) is the half that promises not to move.
 
 Console output is deliberately untranslated, whatever language the world is set to.
 
@@ -36,13 +36,13 @@ directly.
 
 | Function | What it does |
 | --- | --- |
-| `game.pf1Lighting.overlay.levels()` | Toggles the brightness map: every region the renderer draws from, coloured and labelled by tier, plus each light's two zones, each spill band, and the clamp count. Follows repaints. Console line reports counts by tier plus `lights`, `halos`, `clamps`, `spillBands` |
+| `game.pf1Lighting.overlay.levels()` | Toggles the brightness map: every region the renderer draws from, colored and labeled by tier, plus each light's two zones, each spill band, and the clamp count. Follows repaints. Console line reports counts by tier plus `lights`, `halos`, `clamps`, `spillBands` |
 | `game.pf1Lighting.overlay.levels(false)` | Turns it off |
-| `game.pf1Lighting.overlay.draw()` | Toggles the field-cell overlay: the model's cells coloured by **kind** rather than brightness. Persisted as a client setting |
+| `game.pf1Lighting.overlay.draw()` | Toggles the field-cell overlay: the model's cells colored by **kind** rather than brightness. Persisted as a client setting |
 | `game.pf1Lighting.overlay.draw(false)` | Turns it off |
 | `game.pf1Lighting.overlay.toggle()` | Flips the persisted setting |
 | `game.pf1Lighting.overlay.clear()` | Removes the drawing without changing the setting |
-| `game.pf1Lighting.umbra.draw()` | Draws each observer's umbra regions, coloured by the tier each clamps to |
+| `game.pf1Lighting.umbra.draw()` | Draws each observer's umbra regions, colored by the tier each clamps to |
 | `game.pf1Lighting.umbra.clear()` | Removes it |
 | `game.pf1Lighting.geodesic.draw()` | Draws the spill ladder, flat per tier. Red hatch marks where light was told it may not pass; a break in the hatch is somewhere light gets through. Marches one aperture at a time, where `spill` marches one room |
 | `game.pf1Lighting.geodesic.draw({ mode: "distance" })` | Draws the raw distance field the contour cuts |
@@ -58,13 +58,13 @@ directly.
 | --- | --- |
 | `game.pf1Lighting.probe.at()` | Light level under the cursor, with the cells covering it, and marks the point |
 | `game.pf1Lighting.probe.at(x, y)` | The same at a scene pixel coordinate |
-| `game.pf1Lighting.probe.tokens()` | Light level at each selected token's centre |
+| `game.pf1Lighting.probe.tokens()` | Light level at each selected token's center |
 | `game.pf1Lighting.probe.stack()` | Mixin order on the source classes, and live source counts |
 | `game.pf1Lighting.probe.sources()` | Every emitter and suppressor with its resolved config |
 | `game.pf1Lighting.probe.geometry()` | Origins, bounds and clip state of every source |
 | `game.pf1Lighting.probe.darkness()` | Per suppressor: edges, strength, alpha, clip |
 | `game.pf1Lighting.probe.vision()` | Per vision source: blinding, mode, radius, polygon, `shapePoints` |
-| `game.pf1Lighting.probe.perception()` | From the selected token, why each other token is or is not visible — each term of the conjunction separately: tier, LOS, distance, and each detection mode |
+| `game.pf1Lighting.probe.perception()` | From the selected token, why each other token is or is not visible, with each term of the conjunction separately: tier, LOS, distance, and each detection mode |
 | `game.pf1Lighting.probe.paintersAt()` | What is painting a point, as against what the model says |
 | `game.pf1Lighting.probe.cellsAt()` | Which field cells cover a point, with each cell's `kind`, `tier` and `base` |
 | `game.pf1Lighting.probe.reveals()` | Which of Foundry's reveal paths paints a point, per observer |
@@ -91,9 +91,9 @@ in their own windows; the rest are reachable only from here.
 | Key | Default | What turning it off does |
 | --- | --- | --- |
 | `renderEnabled` | `true` | Stops drawing from the model; Foundry renders the scene its own way |
-| `ambientTakeover` | `true` | The model no longer paints Foundry's darkness-level texture — a *darkness* on a lit map computes correctly and draws not at all |
+| `ambientTakeover` | `true` | The model no longer paints Foundry's darkness-level texture: a *darkness* on a lit map computes correctly and draws not at all |
 | `perceptionEnabled` | `true` | What a creature can see goes back to Foundry's raw light polygons |
-| `umbraPerception` | `true` | Light levels stop being observer-relative. Has a settings row — **Magical darkness casts shadows** |
+| `umbraPerception` | `true` | Light levels stop being observer-relative. Has a settings row: **Magical darkness casts shadows** |
 | `disableNativeSuppression` | `true` | Foundry's own darkness suppression comes back, and light shines straight through a darkness because nothing re-applies suppression. Prerequisite for `renderEnabled` and `perceptionEnabled` (DESIGN.md §4.1.1) |
 
 ### Appearance
@@ -103,32 +103,32 @@ in their own windows; the rest are reachable only from here.
 | `tierLevelBright` / `tierLevelNormal` / `tierLevelDim` / `tierLevelDark` | evenly spaced | *Configure Visuals* → **Darkness levels**; should descend in brightness |
 | `transitionWidth` | `0.75` | *Configure Visuals* → **Brightness transition width**. Grid squares; one width for every brightness boundary. `0` = hard edges everywhere |
 | `unseenDimming` | `0.2` | *Configure Visuals* → **Unseen ground dimming** (Foundry hard-codes 0.5) |
-| `darkSightBrightness` | — | *Configure Visuals* → **See-in-darkness brightness**. Negative dims it back toward normal vision |
-| `edgeSoftness` | `0.05` | Console only. A light's own colour edge. Inert below Medium performance mode, and never applies to an unobstructed circular light |
+| `darkSightBrightness` | `0` | *Configure Visuals* → **See-in-darkness brightness**. Negative dims it back toward normal vision |
+| `edgeSoftness` | `0.05` | Console only. A light's own color edge. Inert below Medium performance mode, and never applies to an unobstructed circular light |
 | `darknessSoftness` | `0.5` | Console only. The rim of a *supernatural* darkness disc. A fixed distance, so a large darkness looks harder-edged than a small one |
 | `blurTransitions` | `true` | One blur of the whole field, versus a gradient per region |
 | `sharpWalls` | `true` | Stops the softening at any wall that blocks light, so a lit room does not glow through its own walls |
 | `colorationMax` | `true` | Overlapping lights take the strongest tint instead of adding their colors. Applies live; off restores Foundry's blending |
 
-### Behaviour
+### Behavior
 
 | Key | Default | Notes |
 | --- | --- | --- |
 | `absoluteLightLevels` | `true` | A light's zones painted at the same brightness the ground would be at that tier, rather than relative to what they land on |
 | `lightsInTexture` | `true` | Lights drawn as brightness regions rather than as Foundry's radial falloff |
-| `regionalGreyscale` | `true` | Darkvision greys only where the model says it is dark, rather than the whole canvas |
-| `greyscaleInFog` | — | `0` = remembered terrain keeps its colour, `1` = treated like ground in view |
+| `regionalGreyscale` | `true` | Darkvision grays only where the model says it is dark, rather than the whole canvas |
+| `greyscaleInFog` | `0` | `0` = remembered terrain keeps its color, `1` = treated like ground in view |
 | `hideUnseenGround` | `true` | Ground the viewer cannot see is drawn Dark |
 | `softClamps` | `true` | The umbra and the edge of vision fade in rather than stepping |
 | `maskDarknessByVision` | `true` | A darkness source is withheld outside vision, the way a light already is |
 | `fogIgnoresModel` | `true` | Unseen ground reads at one fixed brightness instead of reproducing the model |
 | `darknessAnimationStrength` | `true` | Draws an ordinary darkness faintly so a chosen animation has a surface to run on. Costs an extra mesh per lit area it crosses |
 | `showStackedOverlaps` | `false` | Draws two lights' overlapping outer bands a step brighter. The overlap is computed either way |
-| `desaturateDarkness` | — | Fallback greyscale path; does nothing while `regionalGreyscale` is on |
-| `guardNegativeLowLight` | — | Stops PF1's low-light multiplier doubling the radius of darkness sources |
+| `desaturateDarkness` | `true` | Fallback grayscale path; does nothing while `regionalGreyscale` is on |
+| `guardNegativeLowLight` | `true` | Stops PF1's low-light multiplier doubling the radius of darkness sources |
 | `readoutEnabled` | `false` | Client. The light-level chip beside the cursor; also on a keybinding |
 | `readoutGmOnly` | `false` | World. Withholds the chip from non-GM users |
-| `readoutDetail` | `true` | World. Whether the chip explains itself — *reduced from normal*, *seen through darkness* |
+| `readoutDetail` | `true` | World. Whether the chip explains itself: *reduced from normal*, *seen through darkness* |
 | `spillEnabled`, `spillRadiusBright/Normal/Dim`, `spillCellSize` | 40 / 20 / 10 ft | Also in *Configure Light Spill* |
 | `presetTable` | `{}` | The preset table, edited in *Edit Presets* |
 | `cellOverlay` | `false` | The field-cell overlay's persisted state |
@@ -139,15 +139,15 @@ in their own windows; the rest are reachable only from here.
 
 | Function | What it does |
 | --- | --- |
-| `game.pf1Lighting.evaluate(canvas.mousePosition)` | The model's one query: `{ B, tier, tierName, baseline, baselineTier, emitters, suppressors, winner, applied, negated }`. God's-eye only — observer resolution is layered on in `perception`/`umbra` |
+| `game.pf1Lighting.evaluate(canvas.mousePosition)` | The model's one query: `{ B, tier, tierName, baseline, baselineTier, emitters, suppressors, winner, applied, negated }`. God's-eye only; observer resolution is layered on in `perception`/`umbra` |
 | `game.pf1Lighting.gatherEmitters(point)` | The emitters reaching a point, with their contributions |
 | `game.pf1Lighting.gatherSuppressors(point)` | The suppressors covering a point |
 | `game.pf1Lighting.contest(emitters, suppressors)` | Resolves a set of emitters against a set of suppressors |
 | `game.pf1Lighting.brightnessAt(point)` | Brightness alone, 0..1 |
 | `game.pf1Lighting.contributionAt(...)` | What one source contributes at a point |
-| `game.pf1Lighting.emissionOf(...)` | A source's resolved emission — set tier, radii, steps, cap |
+| `game.pf1Lighting.emissionOf(...)` | A source's resolved emission: set tier, radii, steps, cap |
 | `game.pf1Lighting.stackEmitters(emitters)` | Stacks emitters: set levels contend, relative bands sum. Takes the shape `evaluate().emitters` returns |
-| `game.pf1Lighting.tiers` | The tier module — constants, names, thresholds, the darkness table |
+| `game.pf1Lighting.tiers` | The tier module: constants, names, thresholds, the darkness table |
 
 ---
 
@@ -171,7 +171,7 @@ the cache key for anything derived from it.
 
 ## Field
 
-The whole-scene cell decomposition — what the renderer consumes. Cells partition space by treatment
+The whole-scene cell decomposition: what the renderer consumes. Cells partition space by treatment
 (which suppressor applies), and each is a simple hole-free polygon.
 
 | Function | What it does |
@@ -203,7 +203,7 @@ The whole-scene cell decomposition — what the renderer consumes. Cells partiti
 | `game.pf1Lighting.render.reset()` | Drops all clips and restores stock Foundry rendering |
 | `game.pf1Lighting.render.pool()` | The synthetic-source pool |
 | `game.pf1Lighting.render.repaint()` | Forces one repaint |
-| `game.pf1Lighting.render.paint()` | Per-stage cost of the last repaint, plus `fieldStable` — `true` when the repaint was triggered by an observer moving rather than by the scene changing. Also reports the observer's shadow: tiers found, cells cut, cost |
+| `game.pf1Lighting.render.paint()` | Per-stage cost of the last repaint, plus `fieldStable`: `true` when the repaint was triggered by an observer moving rather than by the scene changing. Also reports the observer's shadow: tiers found, cells cut, cost |
 | `game.pf1Lighting.render.unseenAt(canvas.mousePosition)` | Is this point outside every observer's line of sight, and so drawn Dark whatever the model says is there (§4.3.1)? `true` where the readout reads Dark |
 
 ### The darkness-level texture
@@ -212,7 +212,7 @@ The whole-scene cell decomposition — what the renderer consumes. Cells partiti
 | --- | --- |
 | `game.pf1Lighting.render.ambient()` | Whether global-illumination takeover is live, and whether this scene gives it anything to do |
 | `game.pf1Lighting.render.texture()` | What is painted, and the level under the cursor |
-| `game.pf1Lighting.render.meshAt()` | Which mesh claims a point, and what the rendered texture says there. The two can disagree — the JS query is a ring test, the shaders sample the rasterised result |
+| `game.pf1Lighting.render.meshAt()` | Which mesh claims a point, and what the rendered texture says there. The two can disagree: the JS query is a ring test, the shaders sample the rasterized result |
 | `game.pf1Lighting.render.transect()` | Whether the edge under the cursor is a step in the field or a ramp |
 | `game.pf1Lighting.render.isolate("coloration")` | Hides every layer but one. Also `"darkness"`, `"lights"`, `"visibility"`. Nothing is recomputed |
 | `game.pf1Lighting.render.isolate()` | Restores every layer |
@@ -236,23 +236,23 @@ Hover the roof and run `game.pf1Lighting.render.meshAt()`, then compare `pixel` 
 | --- | --- |
 | `game.pf1Lighting.render.gradient()` | Ground, light and clamp meshes, and the per-light cache. `ramps` below `spill.stats().windows` means a window failed to triangulate and is painted flat; `sortLevels` says each mesh landed below the ordinary ground cells |
 | `game.pf1Lighting.render.regradient()` | Rebuilds them |
-| `game.pf1Lighting.render.zones()` | Every light's zones in luminance, against the ladder — whether Normal is the same brightness in a dim room as in a dark one |
+| `game.pf1Lighting.render.zones()` | Every light's zones in luminance, against the ladder: whether Normal is the same brightness in a dim room as in a dark one |
 | `game.pf1Lighting.render.transitionWidth()` | The width in force, in pixels and grid squares |
 | `game.pf1Lighting.render.blur()` | Whether the field takes one blur or a gradient per region. `sharpWalls: true` with `wall.segments: 0` on a walled scene means every edge reported `light === NONE`. `wallKernel` is the wall-stopping blur's `sigma`, tap `spacing` and `taps`, in screen pixels |
 | `game.pf1Lighting.render.walls()` | The walls the blur stops at. `drawn` is the barrier line's width on screen and must be at least `required` (the tap spacing plus a margin), or taps can step over a wall. `heightBounded` / `heightKept`: Wall Height walls with a finite range, and how many of them some light currently stops at (only those are drawn) |
 | `game.pf1Lighting.render.coloration()` | How many lights' color layers use which blend. With *Overlapping light colors do not stack* on, all should be `MAX_COLOR`; any `SCREEN` means a light was built before the patch |
-| `game.pf1Lighting.render.soften()` | Source edges, and whether Foundry is honouring them. `softEdgesAvailable: false` means the performance mode is below Medium |
-| `game.pf1Lighting.render.levels("bands")` | Swaps in the tier-ceiling ladder — dark scenes stay dark. Rebuilds immediately, persists nothing |
+| `game.pf1Lighting.render.soften()` | Source edges, and whether Foundry is honoring them. `softEdgesAvailable: false` means the performance mode is below Medium |
+| `game.pf1Lighting.render.levels("bands")` | Swaps in the tier-ceiling ladder: dark scenes stay dark. Rebuilds immediately, persists nothing |
 | `game.pf1Lighting.render.levels("even")` | Swaps in the ladder where Supernatural Dark gets its own level |
 | `game.pf1Lighting.render.levels(null)` | Reloads the four `tierLevel*` settings |
 | `game.pf1Lighting.render.presets()` | The ladders on offer |
 
-### Masking and greyscale
+### Masking and grayscale
 
 | Function | What it does |
 | --- | --- |
 | `game.pf1Lighting.render.darknessMask()` | Whether both masks are in force, and why they might not be. `applied: true` with `enableVisionMasking: false` is a scene with **Token Vision** off |
-| `game.pf1Lighting.render.greyscale()` | Whether it is running and what the ramp resolved to. Takes a point, defaulting to the cursor, and reports `pixel`, the rasterised level the filter samples there. Every entry under `routes` should read zero or empty |
+| `game.pf1Lighting.render.greyscale()` | Whether it is running and what the ramp resolved to. Takes a point, defaulting to the cursor, and reports `pixel`, the rasterized level the filter samples there. Every entry under `routes` should read zero or empty |
 | `game.pf1Lighting.render.darknessGates()` | Every gate between a darkness source and its animation reaching the screen |
 
 ---
@@ -276,7 +276,7 @@ Hover the roof and run `game.pf1Lighting.render.meshAt()`, then compare `pixel` 
 | Function | What it does |
 | --- | --- |
 | `game.pf1Lighting.umbra.stats()` | Regions, tiers present, edge count, rebuild cost. `rebuildMs` is the cold path by construction |
-| `game.pf1Lighting.umbra.cache()` | The per-observer cache — the path `perceivedTier` actually calls |
+| `game.pf1Lighting.umbra.cache()` | The per-observer cache: the path `perceivedTier` actually calls |
 | `game.pf1Lighting.umbra.clampAt(point, observer)` | The tier a point is clamped to for one observer, or `null` |
 | `game.pf1Lighting.umbra.regionsFor(observer)` | That observer's regions, cached |
 | `game.pf1Lighting.umbra.for(observer)` | The same, rebuilt |
@@ -292,7 +292,7 @@ Hover the roof and run `game.pf1Lighting.render.meshAt()`, then compare `pixel` 
 | Function | What it does |
 | --- | --- |
 | `game.pf1Lighting.observer.status()` | Resolved observer mode, and each token's verdict |
-| `game.pf1Lighting.observer.toggle()` | Toggles GM observer mode — same as Alt+O |
+| `game.pf1Lighting.observer.toggle()` | Toggles GM observer mode, same as Alt+O |
 | `game.pf1Lighting.observer.isGmObserverMode()` | The current mode |
 | `game.pf1Lighting.observer.refresh()` | Re-resolves it |
 
@@ -328,10 +328,10 @@ Drawing functions are under [Overlays](#overlays).
 | Reading | Means |
 | --- | --- |
 | `regionCandidates: 0` | No region on the scene has **Openings** ticked. Nothing was even offered |
-| `regionCandidates` high, `skylights: 0`, `rejected.occluded` high | The outline is being offered and a wall is standing on every segment of it. Expected for a region drawn along its walls — but if you cut a hole, the hole was drawn *on* the wall line rather than inside it |
+| `regionCandidates` high, `skylights: 0`, `rejected.occluded` high | The outline is being offered and a wall is standing on every segment of it. Expected for a region drawn along its walls, but if you cut a hole, the hole was drawn *on* the wall line rather than inside it |
 | `skylights > 0`, `bands: 0` | The opening was accepted and the ladder produced nothing. Check `rejected.belowDim` and the spill radii |
 
-`rejected.sameAmbient` on a hole means the hole is not actually uncovered — some other region is
+`rejected.sameAmbient` on a hole means the hole is not actually uncovered: some other region is
 still clamping it. `game.pf1Lighting.areas.status()` lists `spills` and `holes` per region, so a
 region with `spills: true, holes: 0` is a tick with nothing cut.
 
@@ -341,18 +341,18 @@ region with `spills: true, holes: 0` is a tick with nothing cut.
 
 | Function | What it does |
 | --- | --- |
-| `game.pf1Lighting.areas.status()` | Every ambient area, whether the behaviour is `declared` (the module.json half — needs a world relaunch, not an F5), and whether an area can change the picture, which needs `ambientTakeover` |
+| `game.pf1Lighting.areas.status()` | Every ambient area, whether the behavior is `declared` (the module.json half, which needs a world relaunch, not an F5), and whether an area can change the picture, which needs `ambientTakeover` |
 | `game.pf1Lighting.areas.list()` | The areas alone |
 | `game.pf1Lighting.areas.tierAt(point)` | The ambient tier at a point |
 | `game.pf1Lighting.areas.invalidate()` | Drops the cache |
 | `game.pf1Lighting.render.scenes()` | Which scenes carry a tier, and whether their stored darkness matches it. `matches: false` on an unlocked scene means the sync did not run |
 | `game.pf1Lighting.render.resyncScenes()` | Forces that pass |
-| `game.pf1Lighting.render.setSceneTier(2)` | Sets the current scene's tier — 4 Bright, 3 Normal, 2 Dim, 1 Dark. What the lighting-control buttons do |
+| `game.pf1Lighting.render.setSceneTier(2)` | Sets the current scene's tier: 4 Bright, 3 Normal, 2 Dim, 1 Dark. What the lighting-control buttons do |
 | `game.pf1Lighting.render.lights()` | Which lights carry an activation range, and whether their stored numbers match it |
 | `game.pf1Lighting.render.resyncLights()` | Forces that pass |
 | `game.pf1Lighting.presets.table()` | Every preset and its values, as currently configured |
 | `game.pf1Lighting.presets.builtIn` | The module's own table, whatever this world has done |
-| `game.pf1Lighting.presets.apply("deeperDarkness")` | The flat update a light document wants — `light.document.update(game.pf1Lighting.presets.apply("deeperDarkness"))` |
+| `game.pf1Lighting.presets.apply("deeperDarkness")` | The flat update a light document wants: `light.document.update(game.pf1Lighting.presets.apply("deeperDarkness"))` |
 | `game.pf1Lighting.presets.choices()` | Name/label pairs for a dropdown |
 | `game.pf1Lighting.presets.label(name)` | One preset's label |
 | `game.pf1Lighting.presets.status()` | `customised: false` means this world still tracks the module's table |
@@ -398,16 +398,16 @@ Target is a full field recompute inside 16 ms (DESIGN.md §9.1).
 
 | Mode | What it measures |
 | --- | --- |
-| `sweep` | Foundry's normal path — what a real placed light costs |
-| `constrain` | Sweep, then narrow with Clipper — the cost of clipping a real source |
-| `direct` | Supply the polygon, skip the sweep — the cost of a synthetic fill |
-| `reuse` | Re-`initialize()` a fixed pool — isolates construction from geometry |
+| `sweep` | Foundry's normal path: what a real placed light costs |
+| `constrain` | Sweep, then narrow with Clipper: the cost of clipping a real source |
+| `direct` | Supply the polygon, skip the sweep: the cost of a synthetic fill |
+| `reuse` | Re-`initialize()` a fixed pool: isolates construction from geometry |
 
 ### `subdivide` modes
 
 | Mode | What it measures |
 | --- | --- |
-| `naive` | No pre-filter — every emitter clipped, fill unioned over all emitters |
+| `naive` | No pre-filter: every emitter clipped, fill unioned over all emitters |
 | `filtered` | One box around the whole suppressor union |
 | `tight` | One box per union ring, plus a per-band test before each intersection |
 
@@ -417,14 +417,14 @@ warm-up iterations, and numbers are comparable within one invocation, not across
 `subdivide` also reports **`annuli`**, cells with a hole from a suppressor sitting wholly inside an
 emitter, each of which needs splitting before it can be rendered; and **`extra paths`**, results with
 more than one path, which is the number of cells `PIXI.Polygon#intersectPolygon` would silently have
-lost. Ceiling is ~8 ms — the 16 ms frame budget less ~3 ms of pooled source construction for 60
+lost. Ceiling is ~8 ms: the 16 ms frame budget less ~3 ms of pooled source construction for 60
 sources (DESIGN.md §9.5).
 
 ---
 
 ## Synthetic sources
 
-Document-less light sources with optionally injected polygons — the mechanism the renderer design
+Document-less light sources with optionally injected polygons: the mechanism the renderer design
 depends on.
 
 | Function | What it does |
@@ -432,7 +432,7 @@ depends on.
 | `game.pf1Lighting.spike.spawn({ id: "a", ...canvas.mousePosition, dim: canvas.grid.size * 6 })` | A plain synthetic light |
 | `game.pf1Lighting.spike.spawn({ id: "b", ...canvas.mousePosition, dim: canvas.grid.size * 6, constrainTo: new PIXI.Circle(canvas.mousePosition.x, canvas.mousePosition.y, canvas.grid.size * 3) })` | The same light, sweep narrowed to a given shape |
 | `game.pf1Lighting.spike.list()` | Every synthetic source |
-| `game.pf1Lighting.spike.refresh()` | Re-initialises them |
+| `game.pf1Lighting.spike.refresh()` | Reinitializes them |
 | `game.pf1Lighting.spike.ngon(...)` | Builds a regular polygon to constrain with |
 | `game.pf1Lighting.spike.destroy("a")` | Removes one |
 | `game.pf1Lighting.spike.clear()` | Removes all |
@@ -445,6 +445,6 @@ depends on.
 
 ## See also
 
-- [README.md](README.md) — what the module does, for a GM
-- [API.md](API.md) — the supported surface for other modules
-- DESIGN.md — the full design record, and the section numbers referenced above
+- [README.md](README.md): what the module does, for a GM
+- [API.md](API.md): the supported surface for other modules
+- DESIGN.md: the full design record, and the section numbers referenced above
