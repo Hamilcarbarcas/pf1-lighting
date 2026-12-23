@@ -51,13 +51,6 @@
           "verified": "12.0"
         }
       }
-    ],
-    "recommends": [
-      {
-        "id": "pf1-cover-and-sight",
-        "type": "module",
-        "reason": "Supplies wall and token heights, so lights and umbras respect them."
-      }
     ]
   },
   "url": "https://github.com/Hamilcarbarcas/pf1-lighting",
