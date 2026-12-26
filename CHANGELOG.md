@@ -7,6 +7,11 @@
   release body. If no matching section exists, the release fails.
 -->
 
+## [Unreleased]
+
+### Changed
+- Selecting a token again no longer rebuilds the soft shadow edges of lights that haven't changed since.
+
 ## [0.3.1] - 2026-12-23
 
 ### Changed

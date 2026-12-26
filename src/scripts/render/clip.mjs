@@ -215,14 +215,16 @@ function meshLight(source, ring, holes, bite) {
   const area = shape.getBounds().clone().pad(reach);
   const { blockers, walls } = sharpEdges(area);
   const key = [
-    shape.origin.x, shape.origin.y, shape.config.radius, reach,
+    shape.origin.x, shape.origin.y, reach, blockers.length,
     ring.points.join(","),
     holes.map((hole) => hole.points.join(",")).join("|"),
     walls.map(({ a, b }) => `${a.x},${a.y},${b.x},${b.y}`).join("|"),
   ].join(";");
-  const memo = lightMemo.get(source);
-  const shadows = memo?.key === key ? memo.shadows : shadowBands(ring, holes, { origin: shape.origin, walls, blockers }, reach);
-  lightMemo.set(source, { key, shadows });
+  let shadows = lightMemo.get(key);
+  if (shadows) lightMemo.delete(key); // Re-added below, as the newest.
+  else shadows = shadowBands(ring, holes, { origin: shape.origin, walls, blockers }, reach);
+  lightMemo.set(key, shadows);
+  if (lightMemo.size > LIGHT_MEMO_SIZE) lightMemo.delete(lightMemo.keys().next().value);
   const bands = cutBands(bite, reach, blockers);
   if (!shadows.indices.length && !bands.indices.length) return false;
 
@@ -253,8 +255,12 @@ function meshLight(source, ring, holes, bite) {
   return writeMesh(source, shape, { points, depth, indices }, extent);
 }
 
-/** {@link meshLight}'s last shadow bands per source, on everything they were built from. */
-const lightMemo = new WeakMap();
+/**
+ * {@link meshLight}'s shadow bands, by everything they were built from, oldest use first. Not per source:
+ * a light and its clones share a shape, and selecting tokens in turn moves lights between a few radii.
+ */
+const lightMemo = new Map();
+const LIGHT_MEMO_SIZE = 512;
 
 /**
  * The edges near a rectangle a fade keeps sharp: the light-blocking walls, which are also what the
