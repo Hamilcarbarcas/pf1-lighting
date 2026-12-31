@@ -14,6 +14,7 @@ import { intersection } from "../geometry.mjs";
 import { breaks, DEFAULT_EMITTER, DEFAULT_SUPPRESSOR, extinguishes } from "./contest.mjs";
 import { TIER, tierCeiling, tierFromDarkness } from "./tiers.mjs";
 import { ambientTierAt } from "./areas.mjs";
+import * as sunken from "./sunken.mjs";
 
 /* -------------------------------------------- */
 /*  Entries                                     */
@@ -178,13 +179,14 @@ class EmitterEntry extends Entry {
    * resolve a band.
    *
    * @param {{x: number, y: number, elevation?: number}} [point]
+   * @param {object} [emission]  Another emission to read, as on sunken ground (§3.6.1)
    * @returns {{zone: number, tier?: number, steps?: number, cap?: number}}
    */
-  contributionAt(point) {
+  contributionAt(point, emission = this.emission) {
     // Global light: a set level, no origin or band, read live.
     if (this.isGlobal) return { zone: ZONE.INNER, tier: ambientTier(point) };
     const distance = Math.hypot(point.x - this.source.x, point.y - this.source.y);
-    return contributionAt(distance, this.emission);
+    return contributionAt(distance, emission);
   }
 
   /**
@@ -192,12 +194,13 @@ class EmitterEntry extends Entry {
    *
    * @param {{x: number, y: number, elevation?: number}} [point]
    * @param {number} [base] - The prevailing tier to raise from
+   * @param {object} [emission]  As {@link contributionAt}
    * @returns {number} 0..1
    */
-  brightnessAt(point, base = TIER.DARK) {
+  brightnessAt(point, base = TIER.DARK, emission = this.emission) {
     if (this.isGlobal) return ambientBrightness(point);
     const distance = Math.hypot(point.x - this.source.x, point.y - this.source.y);
-    return brightnessAt(distance, this.emission, base);
+    return brightnessAt(distance, emission, base);
   }
 
   /* ------------------------------------------ */
@@ -249,6 +252,12 @@ class EmitterEntry extends Entry {
    * @returns {{X: number, Y: number}[][]}
    */
   cancelPaths(scale) {
+    const paths = this.#flatCancelPaths(scale);
+    // §3.6.1: down in sunken ground, only where the light reaches.
+    return (paths.length && sunken.reachOf(this)?.clip(paths)) || paths;
+  }
+
+  #flatCancelPaths(scale) {
     const path = this.path(scale);
     if (!path) return [];
 
@@ -468,14 +477,18 @@ export function suppressors() {
  */
 export function emittersAt(point) {
   const out = [];
+  const area = sunken.areaAt(point);
   for (const entry of activeEmitters()) {
     // Global illumination covers everything and has no polygon to test.
     if (!entry.isGlobal && !entry.contains(point)) continue;
-    const contribution = entry.contributionAt(point);
+    // §3.6.1: null where the light passes over sunken ground without reaching its floor.
+    const emission = area && !entry.isGlobal ? sunken.emissionAt(entry, point, area) : entry.emission;
+    if (area && !entry.isGlobal && !emission) continue;
+    const contribution = entry.contributionAt(point, emission);
     if (contribution.zone === ZONE.NONE) continue;
     out.push({
       entry,
-      B: entry.brightnessAt(point),
+      B: entry.brightnessAt(point, TIER.DARK, emission),
       // Containment already established: only the radius half.
       cancelsDarkness:
         entry.cancelsDarkness === true && !entry.isGlobal && entry.withinCancelRadius(point),
@@ -535,6 +548,8 @@ export function registerHooks() {
 
   for (const doc of ["AmbientLight", "Token"]) {
     Hooks.on(`create${doc}`, dirty);
+    // Its source starts only once drawn; a read since `create` would have cached the list without it.
+    Hooks.on(`draw${doc}`, dirty);
     Hooks.on(`delete${doc}`, dirty);
   }
 

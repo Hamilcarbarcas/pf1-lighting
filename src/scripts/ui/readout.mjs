@@ -17,6 +17,7 @@ import { viewerTier } from "../vision/perception.mjs";
 import { PAINTED_HOOK, unseenAt } from "../render/paint.mjs";
 import { roofAt } from "../render/roofs.mjs";
 import { groundElevation } from "../render/darkness-shaders.mjs";
+import { areaAt as sunkenAt } from "../model/sunken.mjs";
 
 export const SETTING_ENABLED = "readoutEnabled";
 export const SETTING_DETAIL = "readoutDetail";
@@ -245,9 +246,11 @@ function update() {
     }
     // §6.2.12: report the roof's light, as the screen shows.
     roof = roofAt(point);
+    // §3.6.1: over sunken ground, its floor.
+    const floor = roof === null ? sunkenAt({ x: point.x, y: point.y })?.bottom : undefined;
     result = {
-      ...evaluate({ x: point.x, y: point.y, elevation: groundElevation() }, { roof }),
-      point: { ...point, elevation: roof ?? 0 },
+      ...evaluate({ x: point.x, y: point.y, elevation: floor ?? groundElevation() }, { roof }),
+      point: { ...point, elevation: roof ?? floor ?? 0 },
     };
   }
 

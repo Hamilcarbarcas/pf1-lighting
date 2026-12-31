@@ -32,6 +32,7 @@ import * as umbraMask from "./vision/umbra-mask.mjs";
 import * as withheld from "./withheld.mjs";
 import * as revealed from "./revealed.mjs";
 import * as unexplored from "./unexplored.mjs";
+import * as sunken from "./model/sunken.mjs";
 import * as readout from "./ui/readout.mjs";
 import * as cellOverlay from "./ui/cell-overlay.mjs";
 import * as lightConfig from "./ui/light-config.mjs";
@@ -272,6 +273,8 @@ Hooks.once("init", () => {
   umbraMask.applyPatch();
   // §4.3.5: obstructed ground's mask, fed by the carve above and read by the two filters below.
   obstructed.registerHooks();
+  // §3.6.1: sunken ground, read again on each scene.
+  sunken.registerHooks();
   // §4.3.6: attenuated ground, composited into the vision mask.
   attenuatedRender.registerHooks();
 
@@ -744,6 +747,8 @@ Hooks.once("ready", () => {
       revealed: revealed.list,
       // §4.3.4: registered unexplored-region providers.
       unexplored: unexplored.list,
+      // §3.6.1: sunken-ground providers and their areas.
+      sunken: sunken.stats,
       // §4.3.5: obstructed ground, its mask, and a red overlay of it.
       obstructed: obstructed.status,
       showObstructed: obstructed.show,

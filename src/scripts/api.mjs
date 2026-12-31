@@ -20,6 +20,7 @@ import { resolve as resolveLightItem } from "./model/light-items.mjs";
 import * as withheldRegions from "./withheld.mjs";
 import * as revealedRegions from "./revealed.mjs";
 import * as unexploredRegions from "./unexplored.mjs";
+import * as sunkenGround from "./model/sunken.mjs";
 import * as attenuatedRegions from "./attenuated.mjs";
 import { isPatched as umbraMaskPatched } from "./vision/umbra-mask.mjs";
 import { hold as holdReadout } from "./ui/readout.mjs";
@@ -98,6 +99,13 @@ const attenuated = Object.freeze({
   get generation() {
     return attenuatedRegions.currentGeneration();
   },
+});
+
+/** Ground lower than what surrounds it, lit through its opening. DESIGN.md §3.6.1. */
+const sunken = Object.freeze({
+  register: sunkenGround.register,
+  unregister: sunkenGround.unregister,
+  invalidate: sunkenGround.invalidate,
 });
 
 /**
@@ -810,6 +818,9 @@ export function build() {
 
     // §4.3.6. Feature-detect with `api.attenuated !== undefined`.
     attenuated,
+
+    // §3.6.1. Feature-detect with `api.sunken !== undefined`.
+    sunken,
 
     // §11.9. Feature-detect with `api.holdReadout !== undefined`. Returns a release function.
     holdReadout,

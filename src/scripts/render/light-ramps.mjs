@@ -88,12 +88,12 @@ export function levelAtRadius(r, zones) {
 /**
  * A light's two zones as radii and levels, plus the ground it hands back to. Radii from
  * `source.radius` and `source.ratio`, as the shader uses them. Never below the ground: a light may
- * not darken (§3.2.1).
+ * not darken (§3.2.1). `own` takes the radii from the emission: sunken ground's are shorter (§3.6.1).
  */
-function zonesFor(source, emission, base) {
-  const outer = source.radius;
+function zonesFor(source, emission, base, own = false) {
+  const outer = own ? emission.outer : source.radius;
   if (!(outer > 0)) return null;
-  const inner = outer * (source.ratio ?? 0);
+  const inner = own ? emission.inner : outer * (source.ratio ?? 0);
 
   const table = darknessTable();
   const level = (tier) => table[Math.max(tier, base)] ?? table[TIER.DARK];
@@ -286,7 +286,7 @@ export function rampFor(cell, base) {
   const emission = cell.emission ?? cell.emitter?.emission;
   if (!source || !emission) return reject("no source or emission");
 
-  const zones = zonesFor(source, emission, base);
+  const zones = zonesFor(source, emission, base, cell.kind === "reduced");
   if (!zones) return reject("radius is zero");
 
   // Every zone resolved to the ground it stands on: a torch at noon.
@@ -343,7 +343,7 @@ export function rampFor(cell, base) {
     indices: new Uint32Array(out.indices),
     bounds: new PIXI.Rectangle(bounds.x, bounds.y, bounds.width, bounds.height),
     // A point query answers from the light's own polygon.
-    outline: [shape],
+    outline: [cell.kind === "reduced" ? cell.polygon : shape],
     // For `ui/cell-overlay.levels` only.
     debug: {
       x: origin.x,
@@ -393,6 +393,8 @@ function cacheKey(cell, base, shape) {
     e.tier,
     e.steps,
     e.cap,
+    e.inner,
+    e.outer,
     cell.clipped ? cell.polygon : null,
     shape,
     darknessTable(),

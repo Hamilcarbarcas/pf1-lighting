@@ -21,6 +21,7 @@ const api = game.modules.get("pf1-lighting")?.api;
 - [Revealed regions](#revealed-regions)
 - [Unexplored regions](#unexplored-regions)
 - [Attenuated regions](#attenuated-regions)
+- [Sunken ground](#sunken-ground)
 - [Holding the readout](#holding-the-readout)
 - [Hooks](#hooks)
 - [Cost](#cost)
@@ -471,6 +472,25 @@ api.attenuated.register("my-module.test", (source) => {
 });
 ```
 
+
+# Sunken ground
+
+Ground lower than what surrounds it, such as the floor of a pit. Each light shines on across the opening
+as if it weren't there, and lights the floor only where it reaches over the rim, with its radii shortened
+by the drop. The light level tooltip, vision, and token brightness follow. Ambient light and darkness
+effects treat the area like any other ground.
+
+Feature-detect with `api.sunken !== undefined`.
+
+| | |
+| --- | --- |
+| `api.sunken.register(id, provider)` | Register a provider. Returns a function that unregisters it |
+| `api.sunken.unregister(id)` | Remove a provider |
+| `api.sunken.invalidate()` | Your provider's output changed. Redraws the light |
+
+**`provider(scene)`** returns `[{ polygons, bottom, top }]` for the viewed level, or `null`: `PIXI.Polygon`s
+with holes wound against their outer ring, and the floor's and rim's elevations. A light below `top` inside
+the area lights it as usual. Walls still stop light, so any around the area must let light at the rim pass.
 
 # Holding the readout
 

@@ -62,7 +62,8 @@ export function normaliseEmission(emission) {
 export function contributionAt(distance, emission) {
   const e = normaliseEmission(emission);
   if (e.outer <= 0 || distance > e.outer) return { zone: ZONE.NONE };
-  if (distance <= e.inner) return { zone: ZONE.INNER, tier: e.tier };
+  // An inner radius of 0 is no inner zone, the origin included.
+  if (e.inner > 0 && distance <= e.inner) return { zone: ZONE.INNER, tier: e.tier };
   // A band with no steps reaches nothing.
   if (e.steps <= 0) return { zone: ZONE.NONE };
   // `tier` is the fallback when `cap` is missing (see `contest.stack`).

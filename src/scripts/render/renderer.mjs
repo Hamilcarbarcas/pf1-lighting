@@ -376,7 +376,7 @@ function drawLights(cells, sceneTier, restage) {
 }
 
 /**
- * `reduced` cells: the emitter's own geometry at a lowered set tier (§3.2.1).
+ * `reduced` cells: an emitter on sunken ground, with that floor's own radii (§3.6.1).
  *
  * @param {Cell[]} cells
  * @param {number} sceneTier
@@ -400,9 +400,11 @@ function drawReduced(cells, sceneTier) {
       bandLevel: zones.band,
       tiers: zones.tiers,
       colorTiers: zones.colorTiers ?? zones.tiers,
-      // As the `clip` clones. `reduced` is unreachable under the `darkness` preset.
+      // As the `clip` clones.
       attenuation: cell.emitter.source.data?.attenuation,
       color: cell.emitter.source.data?.color ?? null,
+      animation: cell.emitter.source.data?.animation,
+      seed: cell.emitter.source.data?.seed,
       look: cell.emitter.source.data,
     });
   }

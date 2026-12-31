@@ -9,8 +9,15 @@
 
 ## [Unreleased]
 
+### Added
+- For other modules: `api.sunken` marks ground lower than its surroundings, such as a pit. Lights shine across the opening and light the floor only where they reach over the rim.
+
 ### Changed
 - Selecting a token again no longer rebuilds the soft shadow edges of lights that haven't changed since.
+
+### Fixed
+- For other modules: asking for the light level right after creating a light or a token with one no longer leaves that light out until the next lighting change.
+- The spot a candle stands on, or its bearer, counts as one step brighter like the rest of its light, not as Normal.
 
 ## [0.3.1] - 2026-12-23
 

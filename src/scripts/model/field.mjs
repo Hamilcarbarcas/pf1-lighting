@@ -15,8 +15,8 @@
  * | `stack` | where two or more relative bands overlap | the same, at the summed tier (§3.2.1) |
  *
  * A blocked emitter produces no cell inside the region (§3.3). A surviving one produces its
- * ordinary `clip` cell, stamped with the ground it stands on ({@link groundDomains}). The renderer
- * still draws the retired `reduced` kind; nothing produces one.
+ * ordinary `clip` cell, stamped with the ground it stands on ({@link groundDomains}). A `reduced` cell
+ * is a light on sunken ground (§3.6.1), with its own shorter radii.
  *
  * Cost is Clipper op count (§9.6): the `tight` pre-filter exists to avoid calls.
  */
@@ -35,6 +35,7 @@ import { applyTransform, breaks, eligibilityFn } from "./contest.mjs";
 import { normaliseEmission } from "./ramp.mjs";
 import { TIER, resolveTier, stepTier, tierCeiling, tierOf } from "./tiers.mjs";
 import * as areas from "./areas.mjs";
+import * as sunken from "./sunken.mjs";
 
 /** Core's Clipper scale (`common/constants.mjs:2146`), shared with the umbra (§4.3). */
 const SCALE = CLIPPER_SCALE;
@@ -588,7 +589,7 @@ const stampKey = (cell) => {
 const bandMemo = new WeakMap();
 function bandPathsCached(emitter, emission) {
   const source = emitter.source;
-  const key = `${shapeVersion(source)}|${emission.inner}|${source?.x}|${source?.y}`;
+  const key = `${shapeVersion(source)}|${emission.inner}|${source?.x}|${source?.y}|${sunken.reachOf(emitter)?.key ?? ""}`;
   const hit = source ? bandMemo.get(source) : null;
   if (hit?.key === key) return hit.paths;
   const paths = bandPaths(emitter, emission);
@@ -715,6 +716,24 @@ function pushWholeLight(ctx, emitter) {
   });
 }
 
+/** {@link sourcePieces} per path list. */
+const pieceMemo = new WeakMap();
+
+/**
+ * A light no darkness touches: whole, or cut around sunken ground with a `reduced` cell for each floor
+ * it reaches (§3.6.1).
+ *
+ * @param {ComputeContext} ctx
+ */
+function pushOpenLight(ctx, emitter) {
+  const reach = sunken.reachOf(emitter);
+  if (!reach) return pushWholeLight(ctx, emitter);
+  pushPieces(ctx, "clip", reach.flat, emitter, null, emitter.emission, undefined, true);
+  for (const floor of reach.floors) {
+    pushPieces(ctx, "reduced", floor.paths, emitter, null, floor.emission, undefined, true);
+  }
+}
+
 /**
  * One cell per source piece of `paths`.
  *
@@ -722,7 +741,10 @@ function pushWholeLight(ctx, emitter) {
  */
 function pushPieces(ctx, kind, paths, emitter, suppressor, emission, tier, clipped = false, bite = null) {
   const base = baseFor(ctx, emitter);
-  for (const { polygon, whole } of sourcePieces(paths)) {
+  // Memoized on the paths, so ground that didn't change keeps its polygons (§9.13).
+  let pieces = pieceMemo.get(paths);
+  if (!pieces) pieceMemo.set(paths, (pieces = sourcePieces(paths)));
+  for (const { polygon, whole } of pieces) {
     ctx.cells.push({ kind, polygon, whole, emitter, suppressor, emission, tier, clipped, base, bite });
   }
 }
@@ -801,7 +823,7 @@ export function compute({ filter = true } = {}) {
 function computeUnsuppressed(ctx, t0) {
   const { cells, filter, emitters, ambient, sceneTier, domains } = ctx;
 
-  for (const emitter of emitters) pushWholeLight(ctx, emitter);
+  for (const emitter of emitters) pushOpenLight(ctx, emitter);
 
   // Nothing governs any part of the scene: the ambient cell is the scene rect, no Clipper.
   if (!domains) {
@@ -887,14 +909,20 @@ function pushLightCells(ctx, carved, regions) {
     const remove = [...blocked, ...selfCancelled];
 
     if (!remove.length || (ctx.filter && !selfCancelled.length && !touchesAny(box, boxes))) {
-      pushWholeLight(ctx, emitter);
+      pushOpenLight(ctx, emitter);
     } else {
-      const lit = withoutSlivers(difference([path], remove));
+      const reach = sunken.reachOf(emitter);
+      const outline = reach?.flat ?? [path];
+      const lit = withoutSlivers(difference(outline, remove));
       // What was taken, for the light's color to fade into (`render/cut-feather.mjs`); only here is a
       // darkness's cut distinguishable from an area seam.
-      const rings = lit.length ? toPolygons(difference([path], lit)) : [];
+      const rings = lit.length ? toPolygons(difference(outline, lit)) : [];
       const bite = rings.length ? { rings, outline: emitter.shape } : null;
       pushPieces(ctx, "clip", lit, emitter, null, emitter.emission, undefined, true, bite);
+      for (const floor of reach?.floors ?? []) {
+        const left = withoutSlivers(difference(floor.paths, remove));
+        pushPieces(ctx, "reduced", left, emitter, null, floor.emission, undefined, true);
+      }
     }
   }
 
@@ -1056,13 +1084,18 @@ function bandBox(emitter) {
 function bandPaths(emitter, emission) {
   const path = emitter.path(SCALE);
   if (!path?.length) return null;
-  if (emission.inner <= 0) return [path];
-
-  // Foundry's density heuristic (`circle-extension.mjs:138`).
-  const core = new PIXI.Circle(emitter.source.x, emitter.source.y, emission.inner).toPolygon({
-    density: PIXI.Circle.approximateVertexDensity(emission.inner),
-  });
-  const paths = difference([path], [toClipperPath(core, SCALE)]);
+  const band = (outline, inner) => {
+    if (!(inner > 0) || !outline.length) return outline;
+    // Foundry's density heuristic (`circle-extension.mjs:138`).
+    const core = new PIXI.Circle(emitter.source.x, emitter.source.y, inner).toPolygon({
+      density: PIXI.Circle.approximateVertexDensity(inner),
+    });
+    return difference(outline, [toClipperPath(core, SCALE)]);
+  };
+  // §3.6.1: sunken ground has a band of its own.
+  const reach = sunken.reachOf(emitter);
+  const paths = [...band(reach?.flat ?? [path], emission.inner)];
+  if (reach) paths.push(...reach.floors.flatMap((floor) => band(floor.paths, floor.emission.inner)));
   return paths.length ? paths : null;
 }
 
@@ -1216,7 +1249,7 @@ let signature = null;
  */
 function currentSignature() {
   // `areas.version()`: region geometry has no per-frame object to compare.
-  const parts = [version(), ambientBrightness(), areas.version(), lowLightActive()];
+  const parts = [version(), ambientBrightness(), areas.version(), lowLightActive(), sunken.version()];
   for (const entry of registryEmitters()) {
     // The global source is excluded: its domain is fixed and its brightness is above.
     if (entry.isGlobal) continue;
@@ -1260,7 +1293,7 @@ function currentContent() {
   };
   for (const entry of registryEmitters()) if (!entry.isGlobal) add(entry);
   for (const entry of registrySuppressors()) add(entry);
-  return { scalars: [ambientBrightness(), areas.version(), lowLightActive()], entries };
+  return { scalars: [ambientBrightness(), areas.version(), lowLightActive(), sunken.version()], entries };
 }
 
 function samePoints(a, b) {
@@ -1275,7 +1308,7 @@ function contentDiff(a, b) {
   if (!a || !b) return { reason: "no previous content" };
   if (a.entries.length !== b.entries.length) return { reason: "entry count", was: a.entries.length, now: b.entries.length };
   for (let i = 0; i < a.scalars.length; i++) {
-    if (a.scalars[i] !== b.scalars[i]) return { reason: ["ambient", "areas", "lowLight"][i], was: a.scalars[i], now: b.scalars[i] };
+    if (a.scalars[i] !== b.scalars[i]) return { reason: ["ambient", "areas", "lowLight", "sunken"][i], was: a.scalars[i], now: b.scalars[i] };
   }
   for (let i = 0; i < a.entries.length; i++) {
     const x = a.entries[i];
