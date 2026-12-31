@@ -157,8 +157,9 @@ export function invalidate() {
  * @returns {number} A {@link TIER} value
  */
 export function perceivedTier(point, obs = currentObserver) {
-  // Keyed on the observer too: umbra depends on the path, not just the point.
-  const key = `${obs?.sourceId ?? ""}|${Math.round(point.x)}|${Math.round(point.y)}|${Math.round(point.elevation ?? 0)}`;
+  // Keyed on the observer too: umbra depends on the path, not just the point. Exact coordinates, since
+  // rounding gives two points either side of a boundary one answer.
+  const key = `${obs?.sourceId ?? ""}|${point.x}|${point.y}|${point.elevation ?? 0}`;
 
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
