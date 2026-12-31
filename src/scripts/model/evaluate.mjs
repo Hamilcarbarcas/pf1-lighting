@@ -66,18 +66,17 @@ export function evaluate(point, { roof = null } = {}) {
   // a darkness applied (§3.1).
   const resolved = resolveTier(B, { suppressed: applied, floor: winner?.floor });
 
-  // §4.4c: ambient Dim reads as Normal for a low-light observer. Not when a darkness applied, and
-  // only when the ambient itself is Dim (a band over Dim ambient already resolves to Normal, §3.2.1).
-  // `lowLightActive()` first: false on nearly every client, it keeps the rest off the hot path.
+  // Only open ambient Dim gets the low-light benefit. A penetrating spell can
+  // restore Dim on suppressed ground even when the net change is zero.
+  // Negation removes the magical winner, restoring the ambient benefit.
   const lifted =
-    !applied &&
+    !winner &&
     resolved === TIER.DIM &&
     lowLightActive() &&
     ambientTier(roof === null ? point : undefined) === TIER.DIM;
   const tier = lifted ? TIER.NORMAL : resolved;
 
   return {
-    // `lifted` implies `!applied`, so `baseline` equals `B` and follows it.
     B: lifted ? tierCeiling(TIER.NORMAL) : B,
     tier,
     tierName: TIER_NAME[tier],
