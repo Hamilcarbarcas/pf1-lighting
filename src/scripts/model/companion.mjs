@@ -339,11 +339,24 @@ async function removeWhere(subject, criteria) {
 /*  Live sources                                */
 /* -------------------------------------------- */
 
+/**
+ * The parts of a record its companion's document is built from. {@link Companion#refresh} brings only
+ * the position up to date, so a change to either of these needs a new companion.
+ */
+const builtFrom = (record) => JSON.stringify([record.light, record.config]);
+
 /** One built effect: an unsaved document, an unattached placeable, and a live source, as a unit. */
 class Companion {
-  constructor(anchorDoc, record) {
+  /**
+   * @param {foundry.abstract.Document} anchorDoc
+   * @param {object} record
+   * @param {object|null} [source] - The live source of the companion this one replaces, to carry on
+   *   with. It must have the same id and class.
+   */
+  constructor(anchorDoc, record, source = null) {
     this.anchorUuid = anchorDoc.uuid;
     this.record = record;
+    this.builtFrom = builtFrom(record);
     this.negative = record.light?.negative === true;
 
     const point = anchorPoint(anchorDoc);
@@ -380,7 +393,8 @@ class Companion {
     const cls = this.negative
       ? CONFIG.Canvas.darknessSourceClass
       : CONFIG.Canvas.lightSourceClass;
-    this.source = new cls({ sourceId: this.object.sourceId, object: this.object });
+    if (source) source.object = this.object;
+    this.source = source ?? new cls({ sourceId: this.object.sourceId, object: this.object });
     this.source[EFFECT_MARK] = true;
     // §12.6.2: re-initializing through `source.object` (PF1's low-light refresh) reaches this source.
     this.object.lightSource = this.source;
@@ -515,31 +529,38 @@ export function sync() {
       const key = keyOf(doc, record);
       seen.add(key);
       const existing = live.get(key);
+      const sameIds = !!existing && existing.record.docId === record.docId;
 
-      // A change of `negative` changes the source class, so it rebuilds.
-      if (existing && existing.record.docId === record.docId &&
-          existing.negative === (record.light?.negative === true)) {
-        // `force`: the record's values may have changed.
+      // Reapplying an effect can change the light itself under the same ids. That rebuilds: merging
+      // into the old document would keep fields the new record dropped.
+      if (sameIds && existing.builtFrom === builtFrom(record)) {
         existing.record = record;
         existing.refresh(doc, { force: true });
         report.refreshed++;
         continue;
       }
 
+      // The source carries on, as an ambient light's does when its settings change: core's light cache
+      // goes by `updateId`, which a new source would start again under the same id. Only `negative`
+      // needs another class.
+      let source = null;
       if (existing) {
-        existing.destroy();
+        if (sameIds && existing.negative === (record.light?.negative === true)) source = existing.source;
+        else existing.destroy();
         live.delete(key);
         membershipChanged = true;
         touchedDarkness ||= existing.negative;
       }
 
       try {
-        const companion = new Companion(doc, record);
+        const companion = new Companion(doc, record, source);
         live.set(key, companion);
         report.built++;
         membershipChanged = true;
         touchedDarkness ||= companion.negative;
       } catch (error) {
+        // Nothing owns a source that was to carry on.
+        if (source) existing.destroy();
         console.error(`${MODULE_ID} | could not build a light effect on ${doc.uuid}`, error);
       }
     }
