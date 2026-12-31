@@ -388,6 +388,8 @@ function reject(reason) {
  */
 function cacheKey(cell, base, shape) {
   const e = cell.emission ?? {};
+  // Different positions, heights and bright zones can share a wall-limited outline.
+  const { x, y, elevation, radius, ratio } = cell.emitter.source;
   return [
     base,
     e.tier,
@@ -395,6 +397,11 @@ function cacheKey(cell, base, shape) {
     e.cap,
     e.inner,
     e.outer,
+    x,
+    y,
+    elevation,
+    radius,
+    ratio,
     cell.clipped ? cell.polygon : null,
     shape,
     darknessTable(),
