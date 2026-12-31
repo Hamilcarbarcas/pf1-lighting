@@ -7,23 +7,23 @@
   release body. If no matching section exists, the release fails.
 -->
 
-## [Unreleased]
+## [0.3.2] - 2026-12-31
 
 ### Added
-- For other modules: `api.sunken` marks ground lower than its surroundings, such as a pit. Lights shine across the opening and light the floor only where they reach over the rim.
+- API support for "pit" type regions (allows regions to be defined as sunken for lightinf calculations).
 
 ### Changed
 - Requires pf1e v12.2.
-- Selecting a token again no longer rebuilds the soft shadow edges of lights that haven't changed since.
+- Performance improvement: prevents rebuilds of soft shadow edges of lights that haven't changed.
 
 ### Fixed
-- Works with pf1e v12.2, which fixed its special senses in a way that left blindsight off here.
+- Compatibility for pf1e v12.2 fix of special senses.
 - When darkvision ends, the token's sight range shrinks back right away.
-- Blinding a token that has tremorsense no longer breaks the scene's rendering. The fix is in pf1e v12.2.
-- For other modules: asking for the light level right after creating a light or a token with one no longer leaves that light out until the next lighting change.
-- The spot a candle stands on, or its bearer, counts as one step brighter like the rest of its light, not as Normal.
+- API: asking for the light level right after creating a light source includes the new light in calculations.
+- Dim light sources were counting a step brighter than they should at their center.
 - With low-light vision, ground that a darkness leaves at Dim no longer reads as Normal in the light readout and to other modules.
-- Changing an item's light settings keeps the sheet's scroll position, instead of sometimes leaving it a little off.
+- Changing an item's light settings could reset the scroll position.
+- A light's bright area could stay behind when the light moved or changed elevation in an enclosed space.
 
 ## [0.3.1] - 2026-12-23
 
