@@ -10,7 +10,7 @@
 ## [0.3.2] - 2026-12-31
 
 ### Added
-- API support for "pit" type regions (allows regions to be defined as sunken for lightinf calculations).
+- API support for "pit" type regions (allows regions to be defined as sunken for lighting calculations).
 
 ### Changed
 - Requires pf1e v12.2.
