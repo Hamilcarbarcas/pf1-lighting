@@ -1,10 +1,10 @@
-// Run with node --test tests/low-light.test.mjs. Use a small scene with the sample inside every source.
+// Run with node --test tools/tests/low-light.test.mjs. Use a small scene with the sample inside every source.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate } from "../src/scripts/model/evaluate.mjs";
-import { BUILT_IN } from "../src/scripts/model/presets.mjs";
-import { invalidate, setLowLightProbe } from "../src/scripts/model/registry.mjs";
-import { TIER, TIER_TO_DARKNESS } from "../src/scripts/model/tiers.mjs";
+import { evaluate } from "../../src/scripts/model/evaluate.mjs";
+import { BUILT_IN } from "../../src/scripts/model/presets.mjs";
+import { invalidate, setLowLightProbe } from "../../src/scripts/model/registry.mjs";
+import { TIER, TIER_TO_DARKNESS } from "../../src/scripts/model/tiers.mjs";
 
 const sky = { active: true, sourceId: "sky" };
 function source(name, config = {}) {

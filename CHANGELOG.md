@@ -18,6 +18,7 @@
 ### Fixed
 - For other modules: asking for the light level right after creating a light or a token with one no longer leaves that light out until the next lighting change.
 - The spot a candle stands on, or its bearer, counts as one step brighter like the rest of its light, not as Normal.
+- With low-light vision, ground that a darkness leaves at Dim no longer reads as Normal in the light readout and to other modules.
 
 ## [0.3.1] - 2026-12-23
 
