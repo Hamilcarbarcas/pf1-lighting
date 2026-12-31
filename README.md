@@ -6,7 +6,7 @@ A complete overhaul of Foundry's lighting system to match Pathfinder 1e's rules 
 
 ## Requirements
 - Foundry VTT v14
-- PF1e system v12.0
+- PF1e system v12.2
 
 ## Contents
 

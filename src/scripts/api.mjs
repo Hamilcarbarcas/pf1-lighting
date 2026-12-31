@@ -424,7 +424,7 @@ function modesSeeing(source, observed, point, { tolerance } = {}) {
     }
 
     if (source && doc) {
-      // Keyed by id on v14 (`common/documents/token.mjs:102`); `vision/senses.mjs` keys PF1's array.
+      // Keyed by id on v14 (`common/documents/token.mjs:102`).
       const run = (id) => {
         const mode = doc.detectionModes?.[id];
         if (!mode || !mode.enabled) return;

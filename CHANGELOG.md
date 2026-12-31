@@ -13,9 +13,12 @@
 - For other modules: `api.sunken` marks ground lower than its surroundings, such as a pit. Lights shine across the opening and light the floor only where they reach over the rim.
 
 ### Changed
+- Requires pf1e v12.2.
 - Selecting a token again no longer rebuilds the soft shadow edges of lights that haven't changed since.
 
 ### Fixed
+- Works with pf1e v12.2, which fixed its special senses in a way that left blindsight off here.
+- When darkvision ends, the token's sight range shrinks back right away.
 - For other modules: asking for the light level right after creating a light or a token with one no longer leaves that light out until the next lighting change.
 - The spot a candle stands on, or its bearer, counts as one step brighter like the rest of its light, not as Normal.
 - With low-light vision, ground that a darkness leaves at Dim no longer reads as Normal in the light readout and to other modules.

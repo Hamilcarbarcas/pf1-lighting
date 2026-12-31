@@ -2,13 +2,13 @@
  * Blindsight is not darkvision. DESIGN.md §4.5.3.
  *
  * PF1's token `_syncSenses` takes `max(darkvision, blindsight)` as a darkvision range
- * (`pf1/module/documents/token.mjs:205-214`), so blindsight 30 forces the darkvision mode and a
- * 30 ft sight range. Detection was fine (a separate `blindSight` mode, `:252-254`), but §6.2.11's
+ * (`pf1/module/documents/token.mjs`), so blindsight 30 forces the darkvision mode and a
+ * 30 ft sight range. Detection was fine (a separate `blindSight` mode), but §6.2.11's
  * greyness and the vision FOV both read the conflated value.
  *
  * Blindsight is additive: it fills in what light cannot reach (§4.5.1 already supplies that reach)
- * and must not replace the eye. The fix runs PF1's own method with blindsight hidden, then pushes
- * the `blindSight` detection mode back, so nothing of PF1's logic is copied.
+ * and must not replace the eye. The fix runs PF1's own method with blindsight hidden, then switches
+ * the `blindSight` detection mode back on, so nothing of PF1's logic is copied.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -76,64 +76,28 @@ export function applyPatch() {
   Object.defineProperty(proto, PATCHED, { value: true, enumerable: false });
 
   proto._syncSenses = function pf1LightingSyncSenses() {
+    restoreBaseRange(this);
     syncSenses.call(this, original);
-    keyDetectionModes(this);
   };
 }
 
-/**
- * Key PF1's detection modes by id, the shape core reads (LT-9, v14 migration plan).
- *
- * PF1 v12.0 writes an array of `{id, enabled, range}` (`documents/token.mjs:164`); core v14 reads an
- * object keyed by id (`common/documents/token.mjs:102`, `groups/visibility.mjs:873-891`). As an
- * array, only basic sight and light perception work. Applied to every token; an object is left
- * alone.
- *
- * PF1 can list see invisibility twice (its own sense, and true seeing's `limited` one): merged to
- * the wider range, unlimited if either is.
- *
- * @param {TokenDocument} doc
- */
-function keyDetectionModes(doc) {
-  const list = doc.detectionModes;
-  if (!Array.isArray(list)) return;
-  const keyed = {};
-  for (const { id, ...mode } of list) {
-    if (!id) continue;
-    const prior = keyed[id];
-    if (!prior) {
-      keyed[id] = mode;
-      continue;
-    }
-    const merged = {
-      ...prior,
-      enabled: (prior.enabled !== false) || (mode.enabled !== false),
-      range: Math.max(prior.range ?? 0, mode.range ?? 0),
-    };
-    if (prior.limited && mode.limited) merged.limited = true;
-    else delete merged.limited;
-    keyed[id] = merged;
-  }
-  unlimitLightPerception(doc, keyed);
-  doc.detectionModes = keyed;
-}
+/** Basic sight's range before PF1 raised it, by the prepared mode. A token reset makes a new mode. */
+const baseRanges = new WeakMap();
 
 /**
- * Give `lightPerception` an unlimited range when the actor sets no limited vision.
+ * Undo what PF1's last sync added to basic sight.
  *
- * PF1 intends null `senses.lv.value` as unlimited, but `_prepareSenses` has already made
- * `lv.total` 0, and core fails any range of 0 (`DetectionMode#_testRange`). Keyed, PF1's entry
- * replaces core's unlimited one and every token without darkvision goes blind. An explicit value
- * is kept.
+ * PF1 v12.2 raises the prepared range in place (`documents/token.mjs`, `_syncSenses`), and a change to
+ * an actor's senses syncs again without resetting the token (`ActorPF#_updateVision`). Darkvision that
+ * ended would leave its range behind. Changes nothing once PF1 starts from the unraised range itself.
  *
  * @param {TokenDocument} doc
- * @param {Record<string, object>} keyed
  */
-function unlimitLightPerception(doc, keyed) {
-  const mode = keyed.lightPerception;
-  if (!mode || mode.range > 0) return;
-  const lv = doc.actor?.system?.traits?.senses?.lv;
-  if (lv?.value === null || lv?.value === undefined) mode.range = Infinity;
+function restoreBaseRange(doc) {
+  const mode = doc.detectionModes?.basicSight;
+  if (!mode) return;
+  if (baseRanges.has(mode)) mode.range = baseRanges.get(mode);
+  else baseRanges.set(mode, mode.range);
 }
 
 /**
@@ -150,33 +114,17 @@ function syncSenses(original) {
   // Darkvision at least as wide already wins the maximum: nothing to correct.
   if ((senses.dv?.total ?? 0) >= blindsight) return original.call(this);
 
-  // A fresh array afterward means PF1 got past its early returns (`token.mjs:179-183`).
-  const before = this.detectionModes;
-
-  const restore = senses.bs.total;
+  const before = this.detectionModes?.blindSight;
   try {
     senses.bs.total = 0;
     original.call(this);
   } finally {
-    senses.bs.total = restore;
+    senses.bs.total = blindsight;
   }
 
-  if (this.detectionModes === before || !Array.isArray(this.detectionModes)) return;
-  // Already present: the field could not be hidden and PF1 ran unmodified. Degrade to that.
-  if (this.detectionModes.some((m) => m.id === "blindSight")) return;
-
-  let range;
-  try {
-    range = pf1.utils.convertDistance(blindsight)[0];
-  } catch {
-    return;
-  }
-
-  this.detectionModes.push({ id: "blindSight", enabled: true, range });
-
-  // Guarded: `sort(undefined)` orders by string, an order PF1 never produces.
-  const sorter = this.constructor._sortDetectionModes;
-  if (typeof sorter === "function") this.detectionModes.sort(sorter);
+  // PF1 writes a new mode each time, unless it returned early (sight off, custom vision rules).
+  if (this.detectionModes?.blindSight === before) return;
+  this.detectionModes.blindSight = { enabled: true, range: pf1.utils.convertDistance(blindsight)[0] };
 }
 
 /** Is the patch installed and switched on? Read by `probe.vision()`. */
