@@ -1291,9 +1291,14 @@ function currentContent() {
     }
     entries.push({ source, points: entry.shape?.points ?? null, data });
   };
-  for (const entry of registryEmitters()) if (!entry.isGlobal) add(entry);
+  // The global source has no local shape, but its presence changes the ground under darkness.
+  let globalLight = false;
+  for (const entry of registryEmitters()) {
+    if (entry.isGlobal) globalLight = true;
+    else add(entry);
+  }
   for (const entry of registrySuppressors()) add(entry);
-  return { scalars: [ambientBrightness(), areas.version(), lowLightActive(), sunken.version()], entries };
+  return { scalars: [ambientBrightness(), areas.version(), lowLightActive(), sunken.version(), globalLight], entries };
 }
 
 function samePoints(a, b) {
@@ -1308,7 +1313,7 @@ function contentDiff(a, b) {
   if (!a || !b) return { reason: "no previous content" };
   if (a.entries.length !== b.entries.length) return { reason: "entry count", was: a.entries.length, now: b.entries.length };
   for (let i = 0; i < a.scalars.length; i++) {
-    if (a.scalars[i] !== b.scalars[i]) return { reason: ["ambient", "areas", "lowLight", "sunken"][i], was: a.scalars[i], now: b.scalars[i] };
+    if (a.scalars[i] !== b.scalars[i]) return { reason: ["ambient", "areas", "lowLight", "sunken", "global light"][i], was: a.scalars[i], now: b.scalars[i] };
   }
   for (let i = 0; i < a.entries.length; i++) {
     const x = a.entries[i];
