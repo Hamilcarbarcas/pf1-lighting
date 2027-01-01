@@ -27,6 +27,7 @@ import { EFFECT_MARK, MODULE_ID } from "../constants.mjs";
 import { intervalMs, owe } from "../vision/motion.mjs";
 import { applyPreset, table as presetTable } from "./presets.mjs";
 import * as registry from "./registry.mjs";
+import { chargeFuel, exhausted } from "./light-items.mjs";
 import * as socket from "../socket.mjs";
 import { isWriter } from "../ui/scene-config.mjs";
 import { eyeOf, heightsOn, isEyeSetting } from "../heights.mjs";
@@ -174,6 +175,7 @@ function toRecord(effect = {}) {
   if (effect.fuel) record.fuel = effect.fuel;
   // The light item this burns as, so the light can follow it to another bearer (§12.8.1).
   if (effect.item) record.item = effect.item;
+  if (effect.covered === true) record.covered = true;
   // Lit from the anchor's own configuration (§12.9.4), so the HUD can mark it and a config edit can follow.
   if (effect.configured) record.configured = true;
   return record;
@@ -223,8 +225,22 @@ function refuse(doc) {
 async function applyOnAnchor({ anchorUuid, record }, senderId) {
   const doc = await fromUuid(anchorUuid);
   if (!doc) throw new Error(`no anchor at ${anchorUuid}`);
-  if (!mayModify(doc, game.users.get(senderId))) throw refuse(doc);
-  // Same id replaces rather than stacks.
+  const sender = game.users.get(senderId);
+  if (!sender || !mayModify(doc, sender)) throw refuse(doc);
+  const old = list(doc).find((r) => r.id === record.id);
+  const oldItem = old?.item ?? old?.fuel?.itemId;
+  const sameItem = oldItem && oldItem === (record.item ?? record.fuel?.itemId);
+  // Picking the same covered item again must not restart its burn clock.
+  if (old?.covered && sameItem && record.id === "hud" && old.preset === record.preset && !expired(old)) {
+    return old.id;
+  }
+  // Retain cover on refresh, but never pass it to a different item in the same HUD slot.
+  if (!sender.isGM) delete record.covered;
+  if (old?.covered && !expired(old)) {
+    const sameSource = old.source && old.source === record.source;
+    const refresh = old.docId === record.docId || sameSource || (old.configured && record.configured);
+    if (oldItem ? sameItem : refresh) record.covered = true;
+  }
   const next = list(doc).filter((r) => r.id !== record.id);
   next.push(record);
   await write(doc, next);
@@ -238,7 +254,7 @@ async function clearOnAnchor(
 ) {
   const doc = await fromUuid(anchorUuid);
   if (!doc) throw new Error(`no anchor at ${anchorUuid}`);
-  if (!mayModify(doc, game.users.get(senderId))) throw refuse(doc);
+  if (!mayModify(doc, game.users.get(senderId) ?? null)) throw refuse(doc);
   const current = list(doc);
   if (!current.length) return 0;
 
@@ -255,7 +271,89 @@ async function clearOnAnchor(
   return current.length - next.length;
 }
 
+const expired = (record) =>
+  Number.isFinite(record.expires) && record.expires <= (game.time?.worldTime ?? 0);
+
+/** Check the selected item independently of other stacks that supply the same fuel. */
+export function hasSupply(doc, record) {
+  const id = record.item ?? record.fuel?.itemId;
+  if (id) {
+    const item = doc.actor?.items?.get(id);
+    if (!item || (item.system?.quantity ?? 1) <= 0) return false;
+  }
+  return !exhausted(record, doc.actor);
+}
+
+async function available(doc, record) {
+  return !(await orphaned(record)) && !expired(record) && hasSupply(doc, record);
+}
+
+/** Wait for earlier cover and fuel changes before handing a light to its next bearer. */
+export function takeItem(doc, expected) {
+  return socket.localWrite(doc, async () => {
+    const current = list(doc);
+    const record = current.find((r) => r.id === expected.id && r.docId === expected.docId);
+    if (!record) return null;
+    await write(doc, current.filter((r) => r !== record));
+    return expired(record) ? null : record;
+  });
+}
+
+export function receiveItem(doc, record) {
+  return socket.localWrite(doc, async () => {
+    const current = list(doc);
+    if (current.some((r) => r.id === record.id) || !await available(doc, record)) return false;
+    await write(doc, [...current, record]);
+    return true;
+  });
+}
+
+// Resolve the exact incarnation in the writer's per-anchor queue. Never replace
+// siblings or restore a removed/re-lit effect from the window's old snapshot.
+async function editRecord({ anchorUuid, id, docId }, change) {
+  const doc = anchorOf(await fromUuid(anchorUuid));
+  if (!doc || !id || !docId) return false;
+  const current = list(doc);
+  const record = current.find((r) => r.id === id && r.docId === docId);
+  if (!record) return false;
+  const result = await change(doc, record);
+  if (result === undefined) return false;
+  if (record === result) return true;
+  await write(doc, result ? current.map((r) => r === record ? result : r) : current.filter((r) => r !== record));
+  return true;
+}
+
+function coverOnAnchor(data, senderId) {
+  if (!game.users.get(senderId)?.isGM || typeof data.covered !== "boolean") return false;
+  return editRecord(data, async (doc, record) => {
+    if (!await available(doc, record)) return;
+    if (!!record.covered === data.covered) return record;
+    const next = { ...record };
+    if (data.covered) next.covered = true;
+    else delete next.covered;
+    return next;
+  });
+}
+
+export function setCovered(anchorUuid, id, docId, covered) {
+  return socket.request("cover", { anchorUuid, id, docId, covered });
+}
+
+async function billOnAnchor(data, senderId) {
+  if (!game.users.get(senderId)?.isGM || !Number.isFinite(data.worldTime)) return false;
+  let bill;
+  await editRecord(data, async (doc, record) => {
+    bill = await chargeFuel(doc.actor, record, data.worldTime);
+    if (!bill) return;
+    if (bill.dry) return null;
+    return { ...record, fuel: { ...record.fuel, consumed: bill.consumed } };
+  });
+  return bill ?? false;
+}
+
 export function registerOperations() {
+  socket.register("cover", coverOnAnchor);
+  socket.register("bill", billOnAnchor);
   socket.register("apply", applyOnAnchor);
   socket.register("clear", clearOnAnchor);
 }
@@ -265,8 +363,8 @@ export function registerOperations() {
 /* -------------------------------------------- */
 
 /**
- * Attach an effect to one or more anchors. The record is built here, so `id` and `docId` are decided
- * once; only the write is relayed. No `sync()`: the write's `updateToken` rebuilds the sources.
+ * Attach an effect to one or more anchors. The logical id is shared, but each anchor needs
+ * a separate source document in Foundry's collection. No `sync()`: the write's `updateToken` rebuilds the sources.
  *
  * @param {object|string|Array} subject - Token, TokenDocument, id, Actor, Tile, Region
  * @param {object} effect - See {@link toRecord}
@@ -288,7 +386,8 @@ export async function apply(subject, effect = {}) {
       continue;
     }
     try {
-      await socket.request("apply", { anchorUuid: doc.uuid, record });
+      const instance = { ...record, docId: applied ? foundry.utils.randomID() : record.docId };
+      await socket.request("apply", { anchorUuid: doc.uuid, record: instance });
       applied++;
     } catch (error) {
       ui.notifications?.warn(error.message);
@@ -389,6 +488,10 @@ class Companion {
     );
 
     this.object = new CONFIG.AmbientLight.objectClass(this.doc);
+    // Foundry 14 tests the active Lighting sidebar's filters when building
+    // a source. A companion has no scene entry, so that test would disable
+    // it only on a client editing lights. Keep all other activation checks.
+    Object.defineProperty(this.object, "isFilteredOut", { value: false });
 
     const cls = this.negative
       ? CONFIG.Canvas.darknessSourceClass
@@ -526,6 +629,7 @@ export function sync() {
     // Unseen records fall through to the removal pass below.
     if (dormant(doc)) continue;
     for (const record of list(doc)) {
+      if (record.covered || expired(record)) continue;
       const key = keyOf(doc, record);
       seen.add(key);
       const existing = live.get(key);

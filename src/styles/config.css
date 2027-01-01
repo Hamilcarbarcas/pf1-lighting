@@ -460,7 +460,8 @@
 }
 
 .pf1-lighting.effects-window .pf1-lighting-effects-controls {
-  width: 2rem;
+  white-space: nowrap;
+  width: 4rem;
   text-align: center;
 }
 

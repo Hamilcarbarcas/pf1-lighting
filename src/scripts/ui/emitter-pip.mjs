@@ -46,6 +46,7 @@ function pipsFor(doc) {
   let light = null;
   let darkness = false;
   for (const record of companion.list(doc)) {
+    if (record.covered) continue;
     if (record.light?.negative === true) darkness = true;
     else light ??= tintOf(record);
   }
