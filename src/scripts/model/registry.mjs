@@ -9,7 +9,7 @@
  */
 
 import { MODULE_ID, isSynthetic } from "../constants.mjs";
-import { baseRadiusOf, brightnessAt, contributionAt, emissionOf, ZONE } from "./ramp.mjs";
+import { baseRadiusOf, brightnessAt, contributionAt, emissionOf, normaliseEmission, ZONE } from "./ramp.mjs";
 import { intersection } from "../geometry.mjs";
 import { DEFAULT_EMITTER, DEFAULT_SUPPRESSOR, countsAsDaylight, eligibilityFn, ELIGIBILITY_PRESETS } from "./contest.mjs";
 import { TIER, tierCeiling, tierFromDarkness } from "./tiers.mjs";
@@ -497,6 +497,33 @@ export function suppressors() {
   return suppressorList;
 }
 
+// An on-demand sample must use the observer's radii even if PF1 enlarged the
+// live sources for another selection. Reuse the wall sweep within its reach.
+function sampleEmitter(entry, point, vision) {
+  const { source, emission } = entry;
+  const doc = source.object?.document;
+  const light = doc?.config ?? doc?.light;
+  const scale = canvas.dimensions.size / canvas.dimensions.distance;
+  const radius = units => source.object?.getLightRadius?.(units) ?? units * scale;
+  const lowLight = vision.lowLight && doc?.getFlag?.("pf1", "disableLowLight") !== true;
+  const inner = radius(light?.bright ?? 0) * (lowLight ? Math.max(1, vision.lowLightMultiplierBright ?? 1) : 1);
+  const outer = radius(light?.dim ?? 0) * (lowLight ? Math.max(1, vision.lowLightMultiplier ?? 1) : 1);
+  if (!light || !Number.isFinite(inner + outer)) throw new Error("Missing authored radii");
+  const sample = normaliseEmission({ ...emission, inner, outer });
+  const distance = Math.hypot(point.x - source.x, point.y - source.y);
+  if (distance > sample.outer) return null;
+  let shape = entry.shape;
+  if (distance > emission.outer) {
+    const config = { ...source._getPolygonConfiguration(), radius: sample.outer };
+    shape = source._getPolygonBackend().create(source.origin, config);
+    if (!shape.contains(point.x, point.y)) return null;
+  } else if (!entry.contains(point)) return null;
+
+  // Keep any projection of the sampled radii out of the live source's floor cache.
+  const { x, y, elevation } = source;
+  return { source: { x, y, elevation, shape }, shape, emission: sample };
+}
+
 /**
  * Emitters reaching a point, each with the zone it reaches through. `B` is a lower bound over unlit
  * ground; `contest.stack` gives the answer (§3.2.1). Reaching is tested on the zone, so a band worth
@@ -506,22 +533,27 @@ export function suppressors() {
  * @returns {{entry: EmitterEntry, B: number, zone: number, inSpellArea: boolean, tier?: number,
  *   steps?: number, cap?: number}[]}
  */
-export function emittersAt(point) {
+export function emittersAt(point, vision = null) {
   const out = [];
   const area = sunken.areaAt(point);
   for (const entry of activeEmitters()) {
-    // Global illumination covers everything and has no polygon to test.
-    if (!entry.isGlobal && !entry.contains(point)) continue;
-    // §3.6.1: null where the light passes over sunken ground without reaching its floor.
-    const emission = area && !entry.isGlobal ? sunken.emissionAt(entry, point, area) : entry.emission;
-    if (area && !entry.isGlobal && !emission) continue;
+    let origin = entry;
+    let emission = entry.emission;
+    if (!entry.isGlobal) {
+      if (vision) {
+        origin = sampleEmitter(entry, point, vision);
+        if (!origin) continue;
+      } else if (!entry.contains(point)) continue;
+      emission = area ? sunken.emissionAt(origin, point, area) : origin.emission;
+      if (!emission) continue;
+    }
     const contribution = entry.contributionAt(point, emission);
     if (contribution.zone === ZONE.NONE) continue;
     out.push({
       entry,
       B: entry.brightnessAt(point, TIER.DARK, emission),
-      // Containment already established: only the radius half.
-      inSpellArea: entry.kind !== "magical" || entry.withinCancelRadius(point, emission === entry.emission ? null : area),
+      // A light already inside the pit retains its original emission and pays no drop.
+      inSpellArea: entry.kind !== "magical" || entry.withinCancelRadius(point, emission === origin.emission ? null : area),
       ...contribution,
     });
   }

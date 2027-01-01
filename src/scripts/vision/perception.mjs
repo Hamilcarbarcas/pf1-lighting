@@ -80,6 +80,23 @@ export function refresh() {
 /* -------------------------------------------- */
 
 let currentObserver = null;
+let probe = null;
+
+/** Scope exactly one synchronous visibility test without touching the frame memo. */
+export function withProbe(source, point, raw, test) {
+  const saved = probe;
+  try {
+    let tier = null;
+    if (raw !== null) {
+      try { tier = clampToUmbra(raw, point, source); }
+      catch { /* Shadow geometry unavailable. Other senses can still report. */ }
+    }
+    probe = { source, point, tier };
+    return withObserver(source, () => test(tier));
+  } finally {
+    probe = saved;
+  }
+}
 
 /**
  * Run `fn` with `observer` as the creature doing the perceiving. Ambient state because
@@ -157,6 +174,11 @@ export function invalidate() {
  * @returns {number} A {@link TIER} value
  */
 export function perceivedTier(point, obs = currentObserver) {
+  if (probe && obs === probe.source && point.x === probe.point.x && point.y === probe.point.y &&
+      (point.elevation ?? 0) === (probe.point.elevation ?? 0)) {
+    if (probe.tier === null) throw new Error("Observer illumination unavailable");
+    return probe.tier;
+  }
   // Keyed on the observer too: umbra depends on the path, not just the point. Exact coordinates, since
   // rounding gives two points either side of a boundary one answer.
   const key = `${obs?.sourceId ?? ""}|${point.x}|${point.y}|${point.elevation ?? 0}`;

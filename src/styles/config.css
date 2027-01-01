@@ -46,6 +46,29 @@
   display: none;
 }
 
+.pf1-lighting.test-vision {
+  max-height: calc(100vh - 2rem);
+}
+
+.pf1-lighting.test-vision .window-content > section {
+  display: grid;
+  align-content: start;
+  min-height: 0;
+  gap: 0.5rem;
+  overflow: auto;
+}
+
+.pf1-lighting.test-vision label {
+  display: grid;
+  grid-template-columns: 35% minmax(0, 1fr);
+  align-items: center;
+}
+
+.pf1-lighting.test-vision th {
+  text-align: left;
+  padding: 0.2rem 0.5rem;
+}
+
 /* Our slot and branch spans are wrappers, not layout: `display: contents` lets the input they
  * hold participate in the parent flex row as if the span were not there.
  *
