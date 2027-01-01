@@ -311,6 +311,9 @@ let activeEmitterList = null;
 let suppressorList = null;
 let generation = 0;
 
+/** Where everything stood when the origin marks were made; see {@link placementChanged}. */
+let placement = [];
+
 /** Read module config off whatever document backs a source, over defaults. */
 function configOf(source, defaults) {
   const flags = source.object?.document?.getFlag?.(MODULE_ID, "config") ?? {};
@@ -415,8 +418,51 @@ function markOriginSuppression(emitterEntries, suppressorEntries) {
 function rebuild() {
   emitterList = buildEmitters();
   suppressorList = buildSuppressors();
+  placement = [];
+  placementChanged();
   markOriginSuppression(emitterList, suppressorList);
   activeEmitterList = emitterList.filter((entry) => !entry.suppressedAtOrigin);
+  generation++;
+}
+
+/**
+ * Has anything {@link markOriginSuppression} reads moved since the last call? Compared in place: this
+ * runs on every point query while a suppressor is on the scene.
+ */
+function placementChanged() {
+  let changed = false;
+  let i = 0;
+  const see = (value) => {
+    if (placement[i] !== value) {
+      placement[i] = value;
+      changed = true;
+    }
+    i++;
+  };
+  // A new object on every `initialize`, so position, radius and rotation are covered.
+  for (const { source } of suppressorList) see(source.shape);
+  for (const { source, isGlobal, cancelsDarkness } of emitterList) {
+    if (isGlobal) continue;
+    see(source.x);
+    see(source.y);
+    // A daylight spares the lights its own area reaches.
+    if (cancelsDarkness) see(source.shape);
+  }
+  return changed;
+}
+
+/**
+ * Bring the lists up to date for a read. A moving source keeps its entry, which reads position live,
+ * but whether its origin is inside a suppressor has to follow it. A light going out or relighting is a
+ * change of membership, so it is a new version.
+ */
+function settle() {
+  if (emitterList === null) return rebuild();
+  if (!suppressorList.length || !placementChanged()) return;
+  markOriginSuppression(emitterList, suppressorList);
+  const active = emitterList.filter((entry) => !entry.suppressedAtOrigin);
+  if (active.length === activeEmitterList.length && active.every((e, i) => e === activeEmitterList[i])) return;
+  activeEmitterList = active;
   generation++;
 }
 
@@ -431,9 +477,12 @@ export function invalidate() {
   suppressorList = null;
 }
 
-/** Bumped on every rebuild: a cache key for anything derived from the registry, such as `field()`. */
+/**
+ * Bumped on every rebuild and whenever a light goes out or relights at its origin: a cache key for
+ * anything derived from the registry, such as `field()`.
+ */
 export function version() {
-  if (emitterList === null) rebuild();
+  settle();
   return generation;
 }
 
@@ -444,7 +493,7 @@ export function version() {
  * @see activeEmitters, what resolution reads. This list is for the renderer and readouts.
  */
 export function emitters() {
-  if (emitterList === null) rebuild();
+  settle();
   return emitterList;
 }
 
@@ -455,7 +504,7 @@ export function emitters() {
  * @returns {EmitterEntry[]}
  */
 export function activeEmitters() {
-  if (emitterList === null) rebuild();
+  settle();
   return activeEmitterList;
 }
 
@@ -525,7 +574,8 @@ export function stats() {
 
 /**
  * Does this document change alter anything the registry has resolved (config and emission)?
- * Position and shape are read live, so a moving torch does not stale it.
+ * Position and shape are read live, so a moving torch does not stale it. {@link settle} covers the
+ * one result that depends on them.
  *
  * @param {object} changed - The diff Foundry passes to `updateX`
  * @param {string[]} keys - Top-level keys that matter for this document type
