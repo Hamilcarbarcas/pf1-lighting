@@ -613,11 +613,14 @@ const pairMemo = new WeakMap();
 // An uncut intersection is immutable and shared until a contributing footprint
 // changes. Keep its rings and any bounds for further bands for that same lifetime.
 const stackGeometry = new WeakMap();
-function pairIntersection(a, b) {
+function pairIntersection(a, b, trim = false) {
   let row = pairMemo.get(a);
   if (!row) pairMemo.set(a, (row = new WeakMap()));
   let inside = row.get(b);
-  if (!inside) row.set(b, (inside = intersection(a, b)));
+  if (!inside) {
+    const clip = trim ? trimToScanlines(b, boundsOfPaths(a)) : b;
+    row.set(b, (inside = intersection(a, clip)));
+  }
   return inside;
 }
 
@@ -1025,9 +1028,16 @@ function bandBox(emitter) {
 
 /** Use the very same surviving footprints in both stacks and shadow ranks. */
 function zonePaths(emitter, emission, clips, inner) {
-  const lit = clips?.get(emitter);
+  let lit = clips?.get(emitter);
   if (lit && !lit.length) return [];
   const zones = zonesCached(emitter, emission);
+  // Clipping recreates arrays even on an unchanged frame. Retain just the
+  // last footprint per source so both zones can reuse their intersections.
+  if (lit && lit !== zones.lit) {
+    const old = zones.lit;
+    if (old?.length === lit.length && lit.every((p, i) => sameRing(p, old[i]))) lit = old;
+    else zones.lit = lit;
+  }
   if (!inner) return zones.paths && lit ? pairIntersection(zones.paths, lit) : zones.paths ?? [];
   if (!zones.inner) {
     const reach = sunken.reachOf(emitter);
@@ -1057,8 +1067,27 @@ function interiorCuts(emitter, emission, paths) {
   return zones.cut;
 }
 
+// Skip runs wholly above or below the overlap. Keep both endpoints
+// of each crossing edge and every scanline within the overlap. Trimming
+// horizontally too can change Clipper's rounding on those scanlines.
+function trimToScanlines(paths, { minY, maxY }) {
+  return paths.map(ring => {
+    const kept = [];
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (i && i + 1 < ring.length) {
+        const prev = ring[i - 1].Y;
+        const next = ring[i + 1].Y;
+        if (Math.max(prev, p.Y, next) < minY - 1 || Math.min(prev, p.Y, next) > maxY + 1) continue;
+      }
+      kept.push(p);
+    }
+    return kept.length >= 3 ? kept : ring;
+  });
+}
+
 function stackIntersection(paths, band) {
-  if (!band.cut) return pairIntersection(paths, band.paths);
+  if (!band.cut) return pairIntersection(paths, band.paths, band.clipped);
   const { raw, holes, boxes, results } = band.cut;
   const inside = pairIntersection(paths, raw);
   if (!inside.length) return inside;
@@ -1188,8 +1217,9 @@ function emitStacks(emitters, base, governed, baseAmbient = true, clips = null) 
     if (c.band) {
       const paths = zonePaths(emitter, emission, clips, false);
       if (paths.length) {
-        const cut = clips?.has(emitter) ? interiorCuts(emitter, emission, paths) : null;
-        bands.push({ ...c, paths, cut });
+        const clipped = clips?.has(emitter);
+        const cut = clipped ? interiorCuts(emitter, emission, paths) : null;
+        bands.push({ ...c, paths, cut, clipped });
       }
     }
     if (seed && candidates.some((other) => other !== c && other.band &&

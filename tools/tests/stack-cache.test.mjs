@@ -42,6 +42,38 @@ test("a moving cut inside Daylight invalidates only the affected stack geometry"
   }
 });
 
+test("Daylight cut across the inner rim reuses only an identical footprint", () => {
+  const dark = source("darkness", 11);
+  scene([source("torch", -26), source("torch", 26), source("daylight", 90), dark]);
+  // The same two rings remain, but their vertices change when the shadow
+  // moves. At -8 ft the torch core gains and loses Daylight's increase.
+  for (const [x, bright] of [[11, false], [13, true], [11, false]]) {
+    Object.assign(dark, { x, shape: source("darkness", x).shape });
+    const first = overlaps();
+    const again = overlaps();
+    assert.ok(first.some(c => c.tier === TIER.BRIGHT && c.emitters.length === 3));
+    assert.equal(again.length, first.length);
+    for (const [i, cell] of again.entries()) assert.equal(cell.polygon, first[i].polygon);
+    assert.equal(at(again, -8, 0.3).some(c => c.tier === TIER.BRIGHT), bright);
+    assert.equal(evaluate({ x: -8, y: 0.3 }).tier, bright ? TIER.BRIGHT : TIER.NORMAL);
+  }
+});
+
+test("opposite sides of a three-band overlap follow a cut crossing Daylight's rim", () => {
+  const dark = source("darkness", 13);
+  scene([source("torch", -26), source("torch", 26), source("daylight", 90), dark]);
+  for (const y of [-10, 10, -10]) {
+    Object.assign(dark, { y, shape: source("darkness", 13, {}, { y }).shape });
+    const cells = overlaps();
+    for (const sample of [-22.5, 22.5]) {
+      const tier = sample * y > 0 ? TIER.NORMAL : TIER.BRIGHT;
+      const hits = at(cells, 0, sample);
+      assert.equal(Math.max(...hits.map(c => c.tier)), tier);
+      assert.equal(evaluate({ x: 0, y: sample }).tier, tier);
+    }
+  }
+});
+
 test("reusing ramp vertices updates the stack ID and the lowest contributor's height", () => {
   // Only the buffers' identity matters here. Do not require a GPU or a PIXI runtime.
   globalThis.game = { settings: { get: () => true } };
