@@ -435,6 +435,7 @@ function drawStacks(cells, sceneTier) {
       pool.fill({
         kind: "light",
         polygon: cell.polygon,
+        holes: cell.holes,
         x: source.x,
         y: source.y,
         elevation: source.elevation ?? 0,
@@ -446,7 +447,7 @@ function drawStacks(cells, sceneTier) {
         color: source.data?.color ?? null,
         // So the clone's curve matches the original's.
         attenuation: source.data?.attenuation,
-        softEdges: true,
+        softEdges: !cell.holes?.length,
         animation: source.data?.animation,
         seed: source.data?.seed,
         look: source.data,

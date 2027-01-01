@@ -61,3 +61,13 @@ test("raising Daylight above a pit changes its opposition even with an unchanged
   sun.elevation = 0;
   check(40, NORMAL);
 });
+
+test("only the projected part of a fixed light can raise the start of a band on a pit floor", t => {
+  const lamp = source("light", 0, { steps: 0 }, { radii: { bright: 80, dim: 80 } });
+  const pit = setup(t, [lamp, source("daylight")], -70);
+  assert.ok(check(10, TIER.BRIGHT).some(c => c.kind === "stack"));
+  check(50, DIM);
+  pit.bottom = -85;
+  sunken.invalidate();
+  check(10, DIM);
+});

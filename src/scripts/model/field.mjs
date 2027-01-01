@@ -12,7 +12,7 @@
  * | `clip` | `E \ (blocking regions + self-cancelled)` | the real source, clipped; keeps flicker and color |
  * | `dark` | the whole effective region | a mesh in the darkness-level texture, at the transformed ambient tier (§7.0) |
  * | `ambient` | the scene, less every region a suppressor governs | the same, at the scene's own tier |
- * | `stack` | where two or more relative bands overlap | the same, at the summed tier (§3.2.1) |
+ * | `stack` | where increases combine with other bands or fixed illumination | the same, at the summed tier (§3.2.1) |
  *
  * A blocked emitter produces no cell inside the region (§3.3). A surviving one produces its
  * ordinary `clip` cell, stamped with the ground it stands on ({@link groundDomains}). A `reduced` cell
@@ -597,19 +597,22 @@ const stampKey = (cell) => {
 
 /** {@link bandPaths} per source, on its shape version and the inputs beside the shape that it reads. */
 const bandMemo = new WeakMap();
-function bandPathsCached(emitter, emission) {
+function zonesCached(emitter, emission) {
   const source = emitter.source;
   const key = `${shapeVersion(source)}|${emission.inner}|${source?.x}|${source?.y}|${sunken.reachOf(emitter)?.key ?? ""}`;
   const hit = source ? bandMemo.get(source) : null;
-  if (hit?.key === key) return hit.paths;
-  const paths = bandPaths(emitter, emission);
-  if (source) bandMemo.set(source, { key, paths });
-  return paths;
+  if (hit?.key === key) return hit;
+  const result = { key, paths: bandPaths(emitter, emission) };
+  if (source) bandMemo.set(source, result);
+  return result;
 }
 
 /** Two bands' overlap, per pair of cached band path arrays. Independent of the domain, so it also hits
  * across the once-per-domain `emitStacks` runs within one recompute. */
 const pairMemo = new WeakMap();
+// An uncut intersection is immutable and shared until a contributing footprint
+// changes. Keep its rings and any bounds for further bands for that same lifetime.
+const stackGeometry = new WeakMap();
 function pairIntersection(a, b) {
   let row = pairMemo.get(a);
   if (!row) pairMemo.set(a, (row = new WeakMap()));
@@ -1004,8 +1007,7 @@ function stackCells(ctx, governed, clips, regionParts) {
 /* -------------------------------------------- */
 
 /**
- * How many bands deep the enumeration goes: four rungs separate Dark from Bright. Bounds
- * combinations, not lights.
+ * One fixed seed plus at most three useful increases from Dark to Bright.
  */
 const MAX_STACK_DEPTH = 4;
 
@@ -1025,11 +1027,47 @@ function bandBox(emitter) {
 function zonePaths(emitter, emission, clips, inner) {
   const lit = clips?.get(emitter);
   if (lit && !lit.length) return [];
-  const band = bandPathsCached(emitter, emission);
-  if (!inner) return band && lit ? intersection(band, lit) : band ?? [];
-  const reach = sunken.reachOf(emitter);
-  const paths = lit ?? (reach ? [...reach.flat, ...reach.floors.flatMap(f => f.paths)] : [emitter.path(SCALE)]);
-  return band ? difference(paths, band) : paths;
+  const zones = zonesCached(emitter, emission);
+  if (!inner) return zones.paths && lit ? pairIntersection(zones.paths, lit) : zones.paths ?? [];
+  if (!zones.inner) {
+    const reach = sunken.reachOf(emitter);
+    const full = reach ? [...reach.flat, ...reach.floors.flatMap(f => f.paths)] : [emitter.path(SCALE)];
+    zones.inner = zones.paths ? difference(full, zones.paths) : full;
+  }
+  return lit ? pairIntersection(zones.inner, lit) : zones.inner;
+}
+
+const sameRing = (a, b) => a.length === b.length && a.every((p, i) => p.X === b[i].X && p.Y === b[i].Y);
+
+// A small shadow moving inside Daylight can otherwise force hundreds of
+// stationary overlaps through Clipper again. Factor out only interior holes.
+// If a contour changes at all, keep the normal surviving-path intersection.
+function interiorCuts(emitter, emission, paths) {
+  const zones = zonesCached(emitter, emission);
+  if (paths.length <= zones.paths.length) return null;
+  const holes = paths.slice();
+  for (const ring of zones.paths) {
+    const i = holes.findIndex(p => sameRing(p, ring));
+    if (i < 0) return null;
+    holes.splice(i, 1);
+  }
+  const old = zones.cut;
+  if (old?.holes.length === holes.length && holes.every((p, i) => sameRing(p, old.holes[i]))) return old;
+  zones.cut = { raw: zones.paths, holes, boxes: holes.map(boundsOf), results: new WeakMap() };
+  return zones.cut;
+}
+
+function stackIntersection(paths, band) {
+  if (!band.cut) return pairIntersection(paths, band.paths);
+  const { raw, holes, boxes, results } = band.cut;
+  const inside = pairIntersection(paths, raw);
+  if (!inside.length) return inside;
+  let result = results.get(inside);
+  if (!result) {
+    result = touchesAny(boundsOfPaths(inside), boxes) ? difference(inside, holes) : inside;
+    results.set(inside, result);
+  }
+  return result;
 }
 
 /** A penetrating light stands on the reduced ground but changes the shadow that
@@ -1100,14 +1138,14 @@ function bandPaths(emitter, emission) {
 }
 
 /**
- * Cells for every place two or more relative bands overlap. The illumination layer blends
+ * Cells where relative increases combine with other increases or fixed light. The illumination layer blends
  * `MAX_COLOR` (`base-light-source.mjs:72`), so a sum cannot show on its own; the shader floors
  * zones at the background, so painting the overlap into the darkness-level texture at the summed
  * tier gives the right pixel.
  *
  * Combinations, not a coverage count (`steps` and `cap` are per source), bounded cheapest first:
  *
- *   1. Fewer than two bands on the scene: nothing.
+ *   1. Fewer than two sources or no eligible band: nothing.
  *   2. Bounding boxes before any Clipper call.
  *   3. Bounding boxes per combination as the search deepens.
  *   4. Depth, at {@link MAX_STACK_DEPTH}.
@@ -1124,96 +1162,96 @@ function bandPaths(emitter, emission) {
 function emitStacks(emitters, base, governed, baseAmbient = true, clips = null) {
   if (emitters.length < 2) return [];
 
-  // --- Candidates, geometry-free. ---
+  // A fixed inner zone can supply a brighter starting tier to another light's
+  // outer band. At most one such seed is useful, since fixed tiers combine by max.
   const candidates = [];
+  let maxCap = base;
   for (const emitter of emitters) {
+    if (clips?.get(emitter)?.length === 0) continue;
     const emission = normaliseEmission(emitter.emission);
-    if (emission.steps <= 0 || emission.outer <= emission.inner) continue;
-    // A band that cannot raise the ambient a rung contributes nothing.
-    if (emission.cap <= base) continue;
+    const band = emission.steps > 0 && emission.outer > emission.inner && emission.cap > base;
+    if (!band && !(emission.inner > 0 && emission.tier > base)) continue;
     const box = bandBox(emitter);
-    if (box) candidates.push({ emitter, emission, box });
+    if (!box) continue;
+    candidates.push({ emitter, emission, box, band });
+    if (band) maxCap = Math.max(maxCap, Math.min(TIER.BRIGHT, emission.cap));
   }
-  if (candidates.length < 2) return [];
+  if (maxCap <= base || candidates.length < 2) return [];
 
-  // --- Pairwise box rejection, still before Clipper. ---
-  const overlapping = candidates.filter((c, i) =>
-    candidates.some((other, j) => i !== j && boxesOverlap(c.box, other.box))
-  );
-  if (overlapping.length < 2) return [];
-
-  // --- Clipper from here. ---
   const bands = [];
-  for (const candidate of overlapping) {
-    const paths = zonePaths(candidate.emitter, candidate.emission, clips, false);
-    if (paths?.length) bands.push({ ...candidate, paths });
+  const seeds = [];
+  for (const c of candidates) {
+    const { emitter, emission, box } = c;
+    const seed = emission.inner > 0 && emission.tier > base && emission.tier < maxCap;
+    if (!c.band && !seed) continue;
+    if (!candidates.some((other) => other !== c && boxesOverlap(box, other.box))) continue;
+    if (c.band) {
+      const paths = zonePaths(emitter, emission, clips, false);
+      if (paths.length) {
+        const cut = clips?.has(emitter) ? interiorCuts(emitter, emission, paths) : null;
+        bands.push({ ...c, paths, cut });
+      }
+    }
+    if (seed && candidates.some((other) => other !== c && other.band &&
+        other.emission.cap > emission.tier && boxesOverlap(box, other.box))) {
+      const paths = zonePaths(emitter, emission, clips, true);
+      if (paths.length) seeds.push({ ...c, paths });
+    }
   }
-  if (bands.length < 2) return [];
+  if (!bands.length) return [];
+  bands.sort((a, b) => a.emission.cap - b.emission.cap);
+  // After reaching Normal, jump over the remaining Normal-capped bands.
+  const firstHigher = [];
+  for (let tier = TIER.DARK; tier < maxCap; tier++) {
+    const first = bands.findIndex(b => b.emission.cap > tier);
+    firstHigher[tier] = first < 0 ? bands.length : first;
+  }
 
   const cells = [];
-
-  /**
-   * @param {number[]} indices - Bands in the current combination
-   * @param {object[]} paths - Their intersection
-   * @param {object} box - That intersection's extent
-   */
-  const extend = (indices, paths, box) => {
-    if (indices.length >= MAX_STACK_DEPTH) return;
-    for (let j = indices[indices.length - 1] + 1; j < bands.length; j++) {
+  // Each nested intersection must improve its starting tier. The renderer
+  // already takes the brightest of the individual contributions and stacks.
+  const extend = (start, paths, box, tier, contributors, steps) => {
+    if (tier >= maxCap || contributors.length >= MAX_STACK_DEPTH) return;
+    for (let j = Math.max(start, firstHigher[tier] ?? 0); j < bands.length; j++) {
       const next = bands[j];
-      if (!boxesOverlap(box, next.box)) continue;
-
-      // Depth one is a pair of cached bands (§9.13); deeper overlaps are rare and not memoized.
-      const inside = indices.length === 1 ? pairIntersection(paths, next.paths) : intersection(paths, next.paths);
+      const light = next.emission;
+      if (light.cap <= tier || contributors[0] === next.emitter || !boxesOverlap(box, next.box)) continue;
+      const raised = raiseTier(tier, light.steps, light.cap);
+      // If this band reaches the same tier alone its own branch covers all extensions.
+      if (raised <= raiseTier(base, light.steps, light.cap)) continue;
+      const inside = stackIntersection(paths, next);
       if (!inside.length) continue;
-
-      const combo = [...indices, j];
-      const steps = combo.reduce((sum, i) => sum + bands[i].emission.steps, 0);
-      // `max` of the caps (§3.2.1).
-      const ceiling = combo.reduce((max, i) => Math.max(max, bands[i].emission.cap), TIER.DARK);
-      const tier = raiseTier(base, steps, ceiling);
-
-      // What the brightest single band already delivers (`MAX_COLOR`); the cell adds the gap.
-      const bandRungs = combo.reduce(
-        (max, i) =>
-          Math.max(
-            max,
-            raiseTier(base, bands[i].emission.steps, bands[i].emission.cap) - base
-          ),
-        0
-      );
-
-      // Nothing to add when no brighter than open ground, or when one band reaches it alone.
-      if (tier > base && tier > base + bandRungs) {
-        const open = governed.length ? difference(inside, governed) : inside;
-        for (const { outer, holes } of groupRings(toPolygons(open))) {
-          cells.push({
-            kind: "stack",
-            polygon: outer,
-            holes,
-            emitter: null,
-            suppressor: null,
-            emission: null,
-            tier,
-            // The ground this overlap was summed from, for `light-ramps.rampsFrom`.
-            base,
-            // §4.4c: false over a suppressor's ground (§4.1.1a).
-            baseAmbient,
-            // Every contributing emitter: each is cloned at a raised level and `MAX_COLOR` picks,
-            // matching the falloff across the boundary.
-            emitters: combo.map((i) => bands[i].emitter),
-            bands: combo.length,
-            steps,
-          });
-        }
+      const open = governed.length ? difference(inside, governed) : inside;
+      if (!open.length) continue;
+      const sources = [...contributors, next.emitter];
+      const sum = steps + light.steps;
+      let geometry = stackGeometry.get(open);
+      if (!geometry) {
+        geometry = { rings: groupRings(toPolygons(open)) };
+        if (open === inside) stackGeometry.set(open, geometry);
       }
-
-      // Deeper only while another rung is reachable.
-      if (tier < ceiling) extend(combo, inside, boundsOfPaths(inside));
+      for (const { outer, holes } of geometry.rings) {
+        cells.push({
+          kind: "stack", polygon: outer, holes,
+          emitter: null, suppressor: null, emission: null,
+          tier: raised, base, baseAmbient, emitters: sources, bands: sources.length, steps: sum,
+        });
+      }
+      if (raised < maxCap && j + 1 < bands.length) {
+        geometry.bounds ??= boundsOfPaths(inside);
+        extend(j + 1, inside, geometry.bounds, raised, sources, sum);
+      }
     }
   };
 
-  for (let i = 0; i < bands.length - 1; i++) extend([i], bands[i].paths, bands[i].box);
+  for (let i = 0; i < bands.length - 1; i++) {
+    const { paths, box, emission, emitter } = bands[i];
+    const tier = raiseTier(base, emission.steps, emission.cap);
+    extend(i + 1, paths, box, tier, [emitter], emission.steps);
+  }
+  for (const { paths, box, emission, emitter } of seeds) {
+    extend(0, paths, box, emission.tier, [emitter], 0);
+  }
   return cells;
 }
 

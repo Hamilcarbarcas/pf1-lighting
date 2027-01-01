@@ -160,3 +160,17 @@ test("the light ramp only answers inside the part of a torch that survives Darkn
     assert.equal(lit(25), true, path);
   });
 });
+
+test("a stacked light does not answer inside a hole in its illumination", () => {
+  scene([]);
+  const cell = {
+    kind: "stack", tier: NORMAL, base: DARK,
+    polygon: new PIXI.Polygon([-40, -40, 40, -40, 40, 40, -40, 40]),
+    holes: [new PIXI.Polygon([-10, -10, -10, 10, 10, 10, 10, -10])],
+  };
+  eachPath((path) => {
+    const [ramp] = rampsFrom([cell], DARK);
+    assert.equal(containsPoint(ramp.outline, { x: 0, y: 0 }), false, path);
+    assert.equal(containsPoint(ramp.outline, { x: 20, y: 0 }), true, path);
+  });
+});

@@ -21,6 +21,7 @@
 - Daylight restores the prevailing light when no other light spell penetrates magical darkness.
 - Overlapping darkness spells use the highest spell level to block light and the darkest individual reduction to determine brightness.
 - Swapping lights, clearing one from the Light Effects window, or deleting its token no longer loses track of partly used fuel.
+- Each overlapping light increase now respects its own brightness ceiling.
 
 ## [0.3.2] - 2026-12-31
 

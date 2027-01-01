@@ -103,6 +103,33 @@ test("Daylight leaves a nonmagical reduction under the spells intact", () => {
   assert.equal(ground.suppressor.level, 0);
 });
 
+test("outer areas can still raise a prior pair at its ceiling", () => {
+  for (const cap of [TIER.NORMAL, TIER.DIM]) {
+    const a = source("light", 30, { cap });
+    const b = source("continualFlame", -30, { cap });
+    const c = source("daylight", 90);
+    for (const order of [[a, b, c], [b, a, c], [a, c, b], [b, c, a], [c, a, b], [c, b, a]]) {
+      scene(order);
+      const stacks = at(field.get().cells, 0, 0.5).filter((c) => c.kind === "stack");
+      const expected = cap === TIER.NORMAL ? TIER.BRIGHT : TIER.NORMAL;
+      assert.equal(Math.max(...stacks.map((c) => c.tier)), expected);
+      assert.equal(evaluate({ x: 0, y: 0.5 }).tier, expected);
+    }
+  }
+});
+
+test("a fixed inner light provides the starting tier for another source’s band", () => {
+  const inner = source("light", 5, { steps: 0 });
+  const raise = source("daylight", 90);
+  for (const sources of [[inner, raise], [raise, inner]]) {
+    scene(sources);
+    const stacks = field.compute().cells.filter((c) => c.kind === "stack");
+    assert.deepEqual(at(stacks, 0, 0.5).map((c) => c.tier), [TIER.BRIGHT]);
+    assert.deepEqual(at(stacks, -20, 0.5), []);
+    assert.equal(evaluate({ x: 0, y: 0.5 }).tier, TIER.BRIGHT);
+  }
+});
+
 test("only penetrating bands raise supernatural darkness and change shadow ranks", () => {
   const deep = source("deeperDarkness");
   const a = source("light", 30, { level: 4 });
