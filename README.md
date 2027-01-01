@@ -164,8 +164,44 @@ to the preset values, and changing said preset has no effect on any lights alrea
 floor and effect radius |
 | **Active when scene is**| Set the ambient lighting window in which the source is active |
 
-Darkness suppresses all light sources of an equal or lower level. A light source whose center is 
-contained within a suppressing darkness source emits no light.
+Magical darkness suppresses mundane lights and ordinary light spells of equal or lower effective
+spell level in the overlapping area. A stronger light spell illuminates the reduced ground once.
+The module applies suppression locally even when the source is inside the darkness. The rest of
+its light remains active, subject to walls and visibility through the intervening darkness.
+
+When darkness spells overlap, use the highest effective spell level for penetration.
+For the actual reduction, the module evaluates each spell against the same ambient light
+and uses the darkest result. This is a table interpretation for different darkness spells.
+For example, a 4th-level Darkness and a 3rd-level Deeper Darkness block a 4th-level
+Continual Flame together. In a dark cave, Deeper Darkness still makes the area
+supernaturally dark. Reversing the order of the spells gives the same result.
+
+Overlapping nonmagical limits are also a table choice. The darkest independent room
+limit applies first. A darkness spell then works from that ambient level. For example,
+adding Darkness to a room already capped at dark leaves it dark. Deeper Darkness can
+still take it to supernatural darkness.
+
+**Daylight** has a special interaction. If no other light spell penetrates the darkness, the overlap
+returns to the prevailing ambient and mundane light. This works at any opposing spell level.
+Failed magical lights remain suppressed. For example, in an unlit cave, Daylight, Deeper Darkness
+and a Light cantrip leave ordinary darkness. A torch in that overlap can illuminate the cave.
+Moving the spells apart restores their individual effects. Low-light vision extends what an
+observer perceives without extending the spell area used for these checks.
+
+See [Paizo’s extended FAQ](https://paizo.com/blog/illuminating-darkness).
+The module checks other spells first even when Daylight itself has a higher level than the darkness.
+
+**Table choices for edge cases.** When another light spell penetrates, the module uses
+the ordinary spell-level test for Daylight too. For example, a 3rd-level Continual Flame
+can penetrate 2nd-level Darkness. In the inner area of 3rd-level Daylight, the three
+together give bright light. Reading [Daylight](https://aonprd.com/SpellDisplay.aspx?ItemName=Daylight)
+as always muted inside darkness would give normal light instead. The FAQ does not
+explicitly work through that combination.
+
+A penetrating one-step increase in supernatural darkness starts from ordinary darkness
+and reaches dim light. The module limits penetration to the original spell radius and
+allows a torch inside Darkness to illuminate beyond its edge. These are interpretations
+for overlapping effects.
 
 **Decrease by** reduces the light level in the area by the given number of steps. Light sources
 are suppressed prior to this reduction, so if the area includes normal light from a torch lighting

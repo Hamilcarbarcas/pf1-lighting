@@ -31,9 +31,9 @@ import {
   version,
 } from "./registry.mjs";
 import { CLIPPER_SCALE, groupRings, shapeVersion, toClipperPath } from "../geometry.mjs";
-import { applyTransform, breaks, eligibilityFn } from "./contest.mjs";
+import { applyTransform, compareBlockers, compareReductions, countsAsDaylight, eligibilityFn, magicalDarkness, mundaneDarkness, pierces } from "./contest.mjs";
 import { normaliseEmission } from "./ramp.mjs";
-import { TIER, resolveTier, stepTier, tierCeiling, tierOf } from "./tiers.mjs";
+import { TIER, raiseTier, resolveTier, tierCeiling, tierOf } from "./tiers.mjs";
 import * as areas from "./areas.mjs";
 import * as sunken from "./sunken.mjs";
 
@@ -234,8 +234,8 @@ function toPolygons(paths) {
 /* -------------------------------------------- */
 
 /**
- * Carve the suppressors into disjoint regions, each with exactly one winner (§4.1): descending level,
- * subtracting what is claimed, `2N` ops. Equal levels: the first keeps the ground.
+ * Carve disjoint regions in descending blocking priority. This determines which
+ * lights survive. The actual reduction is decided separately for each ambient tier.
  *
  * @param {object[]} suppressors - Registry entries, strongest first
  * @returns {{suppressor: object, paths: ClipperLib.IntPoint[][], boxes: object[]}[]}
@@ -262,50 +262,61 @@ function carveRegions(suppressors) {
 /*  Where a suppressor actually has force       */
 /* -------------------------------------------- */
 
-/**
- * Reduce each region to the part where its suppressor is not defeated: only a daylight does that
- * (§4.1.2). `effective` is what downstream clips against; `paths` is kept for a canceller to
- * remove its own light from. Cuts use `cancelPaths`, the authored radius (§4.4a).
- */
-function resolveRegions(regions, emitters) {
+/** Daylight restores the ground only where no other spell penetrates at that point.
+ * The authored radii limit both tests, independent of an observer's low-light vision. */
+function resolveRegions(regions, emitters, suppressors) {
+  const daylight = emitters.filter(countsAsDaylight);
+  const reach = union(daylight.flatMap((e) => e.cancelPaths(SCALE)));
   for (const region of regions) {
-    const breakers = emitters.filter((e) => breaks(e, region.suppressor));
-    region.breakers = new Set(breakers);
+    region.breakers = magicalDarkness(region.suppressor) ? daylight : [];
+    region.effective = region.paths;
+    region.cancelled = [];
+    if (!region.breakers.length || !reach.length) continue;
 
-    if (!breakers.length) {
-      region.effective = region.paths;
-    } else {
-      const broken = union(breakers.flatMap((e) => e.cancelPaths(SCALE)));
-      region.effective = difference(region.paths, broken);
+    let cancelled = intersection(region.paths, reach);
+    if (!cancelled.length) continue;
+    const through = emitters.filter((e) => pierces(e, region.suppressor));
+    if (through.length) {
+      const lit = union(through.flatMap((e) => e.cancelPaths(SCALE)));
+      if (lit.length) cancelled = difference(cancelled, lit);
+    }
+    if (!cancelled.length) continue;
+    region.cancelled = cancelled;
+    region.effective = difference(region.paths, cancelled);
+  }
+  // Cancelling a spell can uncover a mundane or custom region underneath it.
+  if (reach.length && suppressors.some((s) => !magicalDarkness(s))) {
+    const cancelled = regions.flatMap((r) => r.cancelled);
+    if (cancelled.length) {
+      const other = carveRegions(suppressors.filter((s) => !magicalDarkness(s)));
+      for (const region of other.regions) {
+        const paths = intersection(region.paths, cancelled);
+        if (paths.length) regions.push({ ...region, paths, effective: paths, cancelled: [], breakers: [] });
+      }
     }
   }
   return regions.filter((r) => r.effective.length);
 }
 
-/**
- * The regions that put this emitter out. Memoized on `(kind, level, cancelsDarkness)`, so every
- * mundane torch shares one answer and one union.
- */
+/** Share ordinary clips across sources of the same type and level. Extended vision
+ * needs a second cut at the individual spell's physical boundary. */
 function classifyRegions(emitter, regions, cache) {
   const key = `${emitter.kind}:${emitter.level}:${emitter.cancelsDarkness ? 1 : 0}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
+  if (cache.has(key)) return cache.get(key);
 
-  const blocking = [];
-  for (const region of regions) {
-    // Re-tested, so the memo does not rely on `region.breakers`' identity keys.
-    if (breaks(emitter, region.suppressor)) continue;
-    if (eligibilityFn(region.suppressor.eligibility)(emitter, region.suppressor)) {
-      blocking.push(region);
+  const blocked = [];
+  const penetrating = [];
+  for (const { suppressor, effective, cancelled } of regions) {
+    if (eligibilityFn(suppressor.eligibility)(emitter, suppressor)) {
+      blocked.push(...effective);
+    } else if (magicalDarkness(suppressor) && emitter.kind === "magical") {
+      penetrating.push(...effective);
     }
+    // Negation returns ambient and mundane lighting only.
+    if (emitter.kind === "magical") blocked.push(...cancelled);
   }
-
-  const paths = blocking.flatMap((r) => r.effective);
-  const entry = {
-    blocking,
-    union: paths.length ? union(paths) : [],
-  };
-  entry.boxes = entry.union.map(boundsOf);
+  const paths = union(blocked);
+  const entry = { paths, boxes: paths.map(boundsOf), penetrating };
   cache.set(key, entry);
   return entry;
 }
@@ -422,13 +433,12 @@ function groundDomains(domains, regionParts, governed, sceneTier) {
   if (!regionParts.length) return domains;
 
   const byTier = new Map();
-  // `ambient` for §4.4c: only ambient-made Dim is liftable. Merged with `&&` (conservative).
+  // Keep equal ambient and suppressed tiers separate: only ambient Dim is liftable.
   const add = (tier, paths, ambient) => {
-    const hit = byTier.get(tier);
-    if (hit) {
-      hit.paths.push(...paths);
-      hit.ambient &&= ambient;
-    } else byTier.set(tier, { tier, paths: [...paths], ambient });
+    const key = tier * 2 + Number(ambient);
+    const hit = byTier.get(key);
+    if (hit) hit.paths.push(...paths);
+    else byTier.set(key, { tier, paths: [...paths], ambient });
   };
 
   for (const part of regionParts) add(part.tier, part.paths, false);
@@ -609,37 +619,6 @@ function pairIntersection(a, b) {
 }
 
 /**
- * Split the cancelled ground by which cancellers are spent on it. DESIGN.md §4.1.2. Disjoint parts,
- * each naming its set; one canceller needs no Clipper op.
- *
- * @param {{emitter: object, paths: object[]}[]} spent
- * @returns {{paths: object[], spent: object[], outside: object[]}[]}
- */
-function partitionSpent(spent) {
-  let parts = [];
-
-  for (const entry of spent) {
-    const next = [];
-    let rest = entry.paths;
-
-    for (const part of parts) {
-      const both = intersection(part.paths, entry.paths);
-      if (both.length) next.push({ paths: both, spent: [...part.spent, entry.emitter] });
-      const only = difference(part.paths, entry.paths);
-      if (only.length) next.push({ paths: only, spent: part.spent });
-      // Parts are disjoint, so this walks `rest` down to the ground this canceller claims alone.
-      if (rest.length) rest = difference(rest, part.paths);
-    }
-
-    if (rest.length) next.push({ paths: rest, spent: [entry.emitter] });
-    parts = next;
-  }
-
-  for (const part of parts) part.outside = outsideOf(part, SCALE);
-  return parts;
-}
-
-/**
  * What one recompute works from, shared by its phases.
  *
  * @typedef {object} ComputeContext
@@ -755,7 +734,7 @@ function pushPieces(ctx, kind, paths, emitter, suppressor, emission, tier, clipp
  * @param {object} [options]
  * @param {boolean} [options.filter=true] - Apply the `tight` bounds pre-filter (§9.6).
  *   Off is for measurement and debugging only; it produces identical cells.
- * @returns {{generation: number, cells: Cell[], stats: object}}
+ * @returns {{generation: number, cells: Cell[], shadowCells: Cell[], stats: object}}
  */
 export function compute({ filter = true } = {}) {
   const t0 = performance.now();
@@ -770,7 +749,7 @@ export function compute({ filter = true } = {}) {
   const ambient = all.find((e) => e.isGlobal) ?? null;
 
   // Strongest first, for `carveRegions`.
-  const suppressors = [...registrySuppressors()].filter(hasShape).sort((a, b) => b.level - a.level);
+  const suppressors = [...registrySuppressors()].filter(hasShape).sort(compareBlockers);
 
   const sceneTier = ambientTier();
   const domains = ambientDomainsCached(SCALE, sceneTier);
@@ -781,13 +760,13 @@ export function compute({ filter = true } = {}) {
   if (!suppressors.length) return computeUnsuppressed(ctx, t0);
 
   const carved = carveRegions(suppressors);
-  const regions = resolveRegions(carved.regions, emitters);
-  const spent = pushLightCells(ctx, carved, regions);
+  const regions = resolveRegions(carved.regions, emitters, suppressors);
+  const clips = pushLightCells(ctx, carved.regions);
 
   // The whole effective region, nothing subtracted: blocked emitters contribute nothing, survivors
   // stand on it (§4.1).
   const ambientB = ambient ? ambient.brightnessAt() : 0;
-  const regionParts = pushDarkCells(ctx, regions, ambientB);
+  const regionParts = pushDarkCells(ctx, regions, ambientB, suppressors);
 
   // The complement of the effective regions, so a daylight-cancelled slice stays lit. Unioned once.
   const governed = union(regions.map((r) => r.effective).filter((p) => p.length).flat());
@@ -797,9 +776,10 @@ export function compute({ filter = true } = {}) {
 
   pushOpenGround(ctx, governed);
 
-  const stacks = stackCells(ctx, governed, spent, regionParts);
+  const stacks = stackCells(ctx, governed, clips, regionParts);
   for (const cell of stacks) ctx.cells.push(cell);
 
+  const shadows = shadowCells(ctx, regionParts, stacks, clips);
   return finish(stampDomains(ctx.cells, ground, sceneTier), t0, {
     filtered: filter,
     emitters: emitters.length,
@@ -810,7 +790,7 @@ export function compute({ filter = true } = {}) {
     // Distinct ground tiers, regions included.
     grounds: ground?.list.length ?? 0,
     ambientB: +ambientB.toFixed(3),
-  });
+  }, shadows);
 }
 
 /**
@@ -871,44 +851,18 @@ function computeUnsuppressed(ctx, t0) {
   });
 }
 
-/**
- * Each light's `clip` cells: its outline, less the regions that block it and any darkness it
- * cancelled. No second cell where an emitter survives: it stands on the region's `dark` ground.
- *
- * @param {ComputeContext} ctx
- * @param {{regions: object[]}} carved
- * @param {object[]} regions
- * @returns {{emitter: object, paths: object[]}[]} Where each canceller is spent (§4.1.2): an
- *   annihilated light has no `clip` cell and no term in a band sum. Empty with no canceller.
- */
-function pushLightCells(ctx, carved, regions) {
-  const spent = [];
+/** Keep the actual surviving polygons for stacks as well as individual source rendering. */
+function pushLightCells(ctx, regions) {
+  const clips = new Map();
   const cache = new Map();
-
   for (const emitter of ctx.emitters) {
     const path = emitter.path(SCALE);
-    const box = boundsOf(path);
-    const { union: blocked, boxes } = classifyRegions(emitter, regions, cache);
-
-    // Where a daylight annihilated a suppressor it stops emitting too (§4.1.2), within its cancel
-    // reach (§4.4a); beyond it, it is an ordinary surviving light.
-    let selfCancelled = [];
-    if (emitter.cancelsDarkness) {
-      const cancellable = carved.regions
-        .filter((r) => r.suppressor.level <= emitter.level)
-        .flatMap((r) => r.paths);
-      if (cancellable.length) {
-        const reach = emitter.cancelPaths(SCALE);
-        // Identity: no op when no multiplier enlarged the shape.
-        selfCancelled =
-          reach.length === 1 && reach[0] === path ? cancellable : intersection(cancellable, reach);
-        if (selfCancelled.length) spent.push({ emitter, paths: selfCancelled });
-      }
+    const { paths, boxes, penetrating } = classifyRegions(emitter, regions, cache);
+    let remove = ctx.filter && !touchesAny(boundsOf(path), boxes) ? [] : paths;
+    if (penetrating.length && (emitter.source.radius ?? 0) > emitter.cancelRadius) {
+      remove = [...remove, ...difference(penetrating, emitter.cancelPaths(SCALE))];
     }
-
-    const remove = [...blocked, ...selfCancelled];
-
-    if (!remove.length || (ctx.filter && !selfCancelled.length && !touchesAny(box, boxes))) {
+    if (!remove.length) {
       pushOpenLight(ctx, emitter);
     } else {
       const reach = sunken.reachOf(emitter);
@@ -916,67 +870,84 @@ function pushLightCells(ctx, carved, regions) {
       const lit = withoutSlivers(difference(outline, remove));
       // What was taken, for the light's color to fade into (`render/cut-feather.mjs`); only here is a
       // darkness's cut distinguishable from an area seam.
+      clips.set(emitter, reach ? lit.slice() : lit);
       const rings = lit.length ? toPolygons(difference(outline, lit)) : [];
       const bite = rings.length ? { rings, outline: emitter.shape } : null;
       pushPieces(ctx, "clip", lit, emitter, null, emitter.emission, undefined, true, bite);
       for (const floor of reach?.floors ?? []) {
         const left = withoutSlivers(difference(floor.paths, remove));
+        clips.get(emitter).push(...left);
         pushPieces(ctx, "reduced", left, emitter, null, floor.emission, undefined, true);
       }
     }
   }
 
-  return spent;
+  return clips;
 }
 
-/**
- * The `dark` fill of each region: the transformed ambient, one cell per domain the region crosses.
- *
- * @param {ComputeContext} ctx
- * @param {object[]} regions
- * @param {number} ambientB  Global illumination's brightness
- * @returns {{tier: number, paths: object[], suppressor: object}[]} The ground each region
- *   produced, as a domain for {@link groundDomains}
- */
-function pushDarkCells(ctx, regions, ambientB) {
-  const { domains, ambient } = ctx;
+/** Within each blocking region a lower-level spell may cast a deeper shadow.
+ * Consider every magical source, including those completely covered during the
+ * first carve. Only split geometry for a genuinely stronger overlapping effect. */
+function pushDarkCells(ctx, regions, ambientB, suppressors) {
+  const bases = ctx.domains && ctx.ambient
+    ? ctx.domains.list.map((d) => ({ paths: d.paths, B: tierCeiling(d.tier) }))
+    : [{ paths: null, B: ambientB }];
+  const parts = [];
+  const spells = suppressors.filter(magicalDarkness);
+  const rooms = suppressors.filter(mundaneDarkness);
 
-  // Each domain's ground before any suppressor (§10.7): a darkness reduces the ambient where it
-  // stands. `null` with no areas, or with global light off.
-  const domainBases =
-    domains && ambient
-      ? domains.list.map((d) => ({ paths: d.paths, B: tierCeiling(d.tier) }))
-      : null;
+  const paint = (source, area, blocker, B) => {
+    if (!area.length) return;
+    const tier = resolveTier(B, { floor: source.floor });
+    pushPieces(ctx, "dark", area, null, source, null, tier, true);
+    parts.push({ tier, paths: area, suppressor: source, blocker });
+  };
 
-  const regionParts = [];
-
-  for (const region of regions) {
-    const fill = region.effective;
-    if (!fill.length) continue;
-
-    // The transformed ambient, through `resolveTier` for the floor.
-    const floor = region.suppressor.floor ?? TIER.DARK;
-
-    if (!domainBases) {
-      const B = applyTransform(ambientB, region.suppressor.transform, floor);
-      const tier = resolveTier(B, { floor });
-      // `clipped: true`: always a Clipper product.
-      pushPieces(ctx, "dark", fill, null, region.suppressor, null, tier, true);
-      regionParts.push({ tier, paths: fill, suppressor: region.suppressor });
-      continue;
+  // Choose the darkest independent reduction at each point, including a
+  // weaker-level source entirely inside the strongest blocker's outline.
+  function partition(region, rest, ordered, accept) {
+    for (const candidate of ordered) {
+      if (!rest.length) return;
+      if (candidate === region.suppressor) {
+        accept(candidate, rest);
+        return;
+      }
+      const outline = candidate.path(SCALE);
+      if (!outline || !touchesAny(boundsOf(outline), region.boxes)) continue;
+      const affected = intersection(rest, [outline]);
+      if (!affected.length) continue;
+      accept(candidate, affected);
+      rest = difference(rest, [outline]);
     }
-
-    for (const base of domainBases) {
-      const part = intersection(fill, base.paths);
-      if (!part.length) continue;
-      const B = applyTransform(base.B, region.suppressor.transform, floor);
-      const tier = resolveTier(B, { floor });
-      pushPieces(ctx, "dark", part, null, region.suppressor, null, tier, true);
-      regionParts.push({ tier, paths: part, suppressor: region.suppressor });
-    }
+    if (rest.length) accept(null, rest);
   }
 
-  return regionParts;
+  for (const { paths, B } of bases) {
+    rooms.sort((a, b) => compareReductions(a, b, B));
+    let sortedAt;
+    for (const region of regions) {
+      const area = paths ? intersection(region.effective, paths) : region.effective;
+      const blocker = region.suppressor;
+      if (!magicalDarkness(blocker) && !mundaneDarkness(blocker)) {
+        paint(blocker, area, blocker, applyTransform(B, blocker.transform, blocker.floor));
+        continue;
+      }
+      partition(region, area, rooms, (room, piece) => {
+        const ground = room ? applyTransform(B, room.transform, room.floor) : B;
+        if (mundaneDarkness(blocker)) return paint(room, piece, blocker, ground);
+        if (ground !== sortedAt) {
+          spells.sort((a, b) => compareReductions(a, b, ground));
+          sortedAt = ground;
+        }
+        partition(region, piece, spells, (spell, covered) => {
+          const reduced = applyTransform(ground, spell.transform, spell.floor);
+          if (room && reduced > ground) paint(room, covered, blocker, ground);
+          else paint(spell, covered, blocker, reduced);
+        });
+      });
+    }
+  }
+  return parts;
 }
 
 /**
@@ -1007,49 +978,22 @@ function pushOpenGround(ctx, governed) {
   }
 }
 
-/**
- * `stack` cells: where two or more relative bands overlap. DESIGN.md §3.2.1.
- *
- * Open ground, once per domain, less what a suppressor governs; cancelled ground differs only in
- * its emitter list (§4.1.2). Inside the regions, survivors only (`contest`'s `over`), from the
- * reduced ground (§4.1.1a).
- *
- * @param {ComputeContext} ctx
- * @param {object[]} governed
- * @param {{emitter: object, paths: object[]}[]} spent  From {@link pushLightCells}
- * @param {object[]} regionParts  From {@link pushDarkCells}
- * @returns {Cell[]}
- */
-function stackCells(ctx, governed, spent, regionParts) {
+/** All stack passes use exactly the same clipped footprints as individual lights. */
+function stackCells(ctx, governed, clips, regionParts) {
   const { emitters, sceneTier, domains } = ctx;
-  const cancelled = spent.length ? partitionSpent(spent) : [];
-  const cancelledGround = cancelled.flatMap((part) => part.paths);
-
   const stacks = [];
-
-  /** Open ground, then each cancelled part with its own cancellers dropped. */
-  const stackPass = (tier, clip) => {
-    stacks.push(...emitStacks(emitters, tier, [...clip, ...cancelledGround]));
-    for (const part of cancelled) {
-      const survivors = emitters.filter((e) => !part.spent.includes(e));
-      if (survivors.length < 2) continue; // one daylight and one torch: nothing to sum
-      stacks.push(...emitStacks(survivors, tier, [...clip, ...part.outside]));
-    }
+  const stackPass = (tier, clip, ambient) => {
+    stacks.push(...emitStacks(emitters, tier, clip, ambient, clips));
   };
-
-  if (!domains) stackPass(sceneTier, governed);
-  else {
-    for (const domain of domains.list) {
-      stackPass(domain.tier, [...governed, ...outsideOf(domain, SCALE)]);
-    }
+  if (!domains) stackPass(sceneTier, governed, true);
+  else for (const domain of domains.list) {
+    stackPass(domain.tier, [...governed, ...outsideOf(domain, SCALE)], true);
   }
-
   for (const part of regionParts) {
-    const isEligible = eligibilityFn(part.suppressor.eligibility);
-    const survivors = emitters.filter((e) => !isEligible(e, part.suppressor));
+    const blocks = eligibilityFn(part.blocker.eligibility);
+    const survivors = emitters.filter((e) => !blocks(e, part.blocker));
     if (survivors.length < 2) continue;
-    // `false`: magical dim is not moonlight (§4.4c).
-    stacks.push(...emitStacks(survivors, part.tier, outsideOf(part, SCALE), false));
+    stacks.push(...emitStacks(survivors, part.tier, outsideOf(part, SCALE), false, clips));
   }
 
   return stacks;
@@ -1075,6 +1019,62 @@ function bandBox(emitter) {
     maxX: Math.round(bounds.right * SCALE),
     maxY: Math.round(bounds.bottom * SCALE),
   };
+}
+
+/** Use the very same surviving footprints in both stacks and shadow ranks. */
+function zonePaths(emitter, emission, clips, inner) {
+  const lit = clips?.get(emitter);
+  if (lit && !lit.length) return [];
+  const band = bandPathsCached(emitter, emission);
+  if (!inner) return band && lit ? intersection(band, lit) : band ?? [];
+  const reach = sunken.reachOf(emitter);
+  const paths = lit ?? (reach ? [...reach.flat, ...reach.floors.flatMap(f => f.paths)] : [emitter.path(SCALE)]);
+  return band ? difference(paths, band) : paths;
+}
+
+/** A penetrating light stands on the reduced ground but changes the shadow that
+ * area casts. Split only affected darkness, brightest surviving contribution first.
+ * Keep the original ground intact for the texture, ramps and later additions. */
+function shadowCells(ctx, parts, stacks, clips) {
+  if (!parts.length) return [];
+  const shadows = { cells: [], sceneTier: ctx.sceneTier };
+  for (const part of parts) {
+    const lit = new Map();
+    const add = (tier, paths) => {
+      if (tier <= part.tier || !paths.length) return;
+      if (!lit.has(tier)) lit.set(tier, []);
+      lit.get(tier).push(...paths);
+    };
+    const bounds = boundsOfPaths(part.paths);
+    const blocks = eligibilityFn(part.blocker.eligibility);
+    for (const e of ctx.emitters) {
+      if (blocks(e, part.blocker) || clips.get(e)?.length === 0) continue;
+      const box = bandBox(e);
+      if (box && !boxesOverlap(box, bounds)) continue;
+      const light = e.emission;
+      if (light.inner > 0 && light.tier > part.tier) {
+        add(light.tier, zonePaths(e, light, clips, true));
+      }
+      const band = raiseTier(part.tier, light.steps, light.cap);
+      if (band > part.tier && light.outer > light.inner) {
+        add(band, zonePaths(e, light, clips, false));
+      }
+    }
+    for (const cell of stacks) {
+      if (cell.baseAmbient || cell.base !== part.tier) continue;
+      add(cell.tier, [cell.polygon, ...cell.holes].map((p) => toClipperPath(p, SCALE)));
+    }
+    let rest = part.paths;
+    for (let tier = TIER.BRIGHT; tier > part.tier && rest.length; tier--) {
+      if (!lit.has(tier)) continue;
+      const inside = intersection(rest, lit.get(tier));
+      if (!inside.length) continue;
+      pushPieces(shadows, "dark", inside, null, part.suppressor, null, tier, true);
+      rest = difference(rest, inside);
+    }
+    if (rest.length) pushPieces(shadows, "dark", rest, null, part.suppressor, null, part.tier, true);
+  }
+  return shadows.cells;
 }
 
 /**
@@ -1121,7 +1121,7 @@ function bandPaths(emitter, emission) {
  *   `dark` cells have already said what the ground is.
  * @returns {object[]} Cells of kind `stack`
  */
-function emitStacks(emitters, base, governed, baseAmbient = true) {
+function emitStacks(emitters, base, governed, baseAmbient = true, clips = null) {
   if (emitters.length < 2) return [];
 
   // --- Candidates, geometry-free. ---
@@ -1145,8 +1145,8 @@ function emitStacks(emitters, base, governed, baseAmbient = true) {
   // --- Clipper from here. ---
   const bands = [];
   for (const candidate of overlapping) {
-    const paths = bandPathsCached(candidate.emitter, candidate.emission);
-    if (paths) bands.push({ ...candidate, paths });
+    const paths = zonePaths(candidate.emitter, candidate.emission, clips, false);
+    if (paths?.length) bands.push({ ...candidate, paths });
   }
   if (bands.length < 2) return [];
 
@@ -1171,14 +1171,14 @@ function emitStacks(emitters, base, governed, baseAmbient = true) {
       const steps = combo.reduce((sum, i) => sum + bands[i].emission.steps, 0);
       // `max` of the caps (§3.2.1).
       const ceiling = combo.reduce((max, i) => Math.max(max, bands[i].emission.cap), TIER.DARK);
-      const tier = Math.max(base, Math.min(stepTier(base, steps), ceiling));
+      const tier = raiseTier(base, steps, ceiling);
 
       // What the brightest single band already delivers (`MAX_COLOR`); the cell adds the gap.
       const bandRungs = combo.reduce(
         (max, i) =>
           Math.max(
             max,
-            Math.min(stepTier(base, bands[i].emission.steps), bands[i].emission.cap) - base
+            raiseTier(base, bands[i].emission.steps, bands[i].emission.cap) - base
           ),
         0
       );
@@ -1217,10 +1217,11 @@ function emitStacks(emitters, base, governed, baseAmbient = true) {
   return cells;
 }
 
-function finish(cells, t0, extra) {
+function finish(cells, t0, extra, shadowCells = []) {
   return {
     generation: version(),
     cells,
+    shadowCells,
     stats: {
       cells: cells.length,
       byKind: cells.reduce((acc, c) => ((acc[c.kind] = (acc[c.kind] ?? 0) + 1), acc), {}),
@@ -1243,8 +1244,8 @@ let signature = null;
 
 /**
  * A cheap fingerprint of everything the field's geometry depends on. The registry generation is not
- * enough: a walking torch changes the field but not the registry. Shape references catch every
- * geometry change (`_createShapes` allocates anew). Ambient brightness and §4.4c ride along: they
+ * enough: a walking torch changes the field but not the registry. Shape references and source coordinates
+ * cover both new sweeps and changes in spell reach within them. Ambient brightness and §4.4c ride along: they
  * change ground cells without geometry.
  */
 function currentSignature() {
@@ -1253,7 +1254,9 @@ function currentSignature() {
   for (const entry of registryEmitters()) {
     // The global source is excluded: its domain is fixed and its brightness is above.
     if (entry.isGlobal) continue;
-    parts.push(entry.shape);
+    // A fixed wall outline can hide movement, including a change of height over a pit.
+    const { x, y, elevation } = entry.source;
+    parts.push(entry.shape, x, y, elevation);
   }
   for (const entry of registrySuppressors()) parts.push(entry.shape);
   return parts;
@@ -1344,7 +1347,7 @@ const contentStats = { identityMisses: 0, contentHits: 0, recomputes: 0, mismatc
  * The current field, recomputed only when something it depends on has changed. A whole-field cache
  * (§8.3).
  *
- * @returns {{generation: number, cells: Cell[], stats: object}}
+ * @returns {{generation: number, cells: Cell[], shadowCells: Cell[], stats: object}}
  */
 export function get() {
   const next = currentSignature();
@@ -1399,7 +1402,7 @@ export function stats(options) {
 export function explain() {
   const hasShape = (e) => e.shape?.points?.length > 0;
   const emitters = registryEmitters().filter((e) => !e.isGlobal && hasShape(e));
-  const suppressors = [...registrySuppressors()].filter(hasShape).sort((a, b) => b.level - a.level);
+  const suppressors = [...registrySuppressors()].filter(hasShape).sort(compareBlockers);
 
   // Area, not path count: a bitten circle is still one path.
   const areaOf = (paths) =>
@@ -1410,7 +1413,7 @@ export function explain() {
   holeCount = 0;
   droppedHoles = 0;
   const carved = carveRegions(suppressors);
-  const live = resolveRegions(carved.regions, emitters);
+  const live = resolveRegions(carved.regions, emitters, suppressors);
 
   // How much of each light survived into `clip` cells.
   const { cells } = compute();
@@ -1432,9 +1435,9 @@ export function explain() {
         id: e.id,
         kind: e.kind,
         level: e.level,
-        cancelsDarkness: !!e.cancelsDarkness,
+        cancelsDarkness: countsAsDaylight(e),
         // Canceller only: `reach` after low-light vision, `cancelRadius` as authored (§4.4a).
-        ...(e.cancelsDarkness
+        ...(countsAsDaylight(e)
           ? {
               reach: +(e.source.radius ?? 0).toFixed(0),
               cancelRadius: +e.cancelRadius.toFixed(0),

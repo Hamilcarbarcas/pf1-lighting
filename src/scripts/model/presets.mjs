@@ -196,7 +196,7 @@ export const BUILT_IN = Object.freeze({
     config: {
       kind: "magical",
       level: 3,
-      // Annihilates with a darkness of its own level or lower (§4.1.2).
+      // Special overlap rule after other magical lights have tried to penetrate.
       cancelsDarkness: true,
       emitTier: TIER.BRIGHT,
       steps: 1,

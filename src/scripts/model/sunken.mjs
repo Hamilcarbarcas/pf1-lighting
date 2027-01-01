@@ -97,12 +97,16 @@ const projected = (area, { x, y }, k) => area.polygons.map((polygon) => {
   return toClipperPath({ points });
 });
 
+/** Vertical distance in pixels from the source to the floor. */
+export const dropPixels = (source, area) =>
+  ((source.elevation ?? 0) - area.bottom) * (canvas.dimensions.size / canvas.dimensions.distance);
+
 function floorOf(source, path, area, emission) {
   const elevation = source.elevation ?? 0;
   const height = elevation - area.top;
   // Below the rim and outside: solid ground is in the way.
   if (height < -EPS) return null;
-  const drop = (elevation - area.bottom) * (canvas.dimensions.size / canvas.dimensions.distance);
+  const drop = dropPixels(source, area);
   const outer = radiusBelow(emission.outer, drop);
   if (!(outer > 0)) return null;
   const k = height > EPS ? Math.min((elevation - area.bottom) / height, MAX_SCALE) : MAX_SCALE;
@@ -125,7 +129,7 @@ const reaches = new WeakMap();
  * @param {object} entry  Registry emitter
  * @returns {{key: string, areas: object[], flat: object[][], floors: object[],
  *   clip: (paths: object[][]) => object[][]}|null} `flat` is the outline less every area; `floors` what
- *   it lights in them, each with its own emission; `clip` cuts other paths of this light the same way
+ *   it lights in them, each with its own emission. `clip` limits the spell's effect on darkness.
  */
 export function reachOf(entry) {
   if (entry.isGlobal || !areas().length) return null;
@@ -133,7 +137,8 @@ export function reachOf(entry) {
   if (!(shape?.points?.length >= 6)) return null;
 
   const emission = normaliseEmission(entry.emission);
-  const key = [generation, shapeVersion(source), source.x, source.y, source.elevation, emission.inner, emission.outer,
+  const cancelRadius = entry.kind === "magical" ? entry.cancelRadius : Infinity;
+  const key = [generation, shapeVersion(source), source.x, source.y, source.elevation, cancelRadius, emission.inner, emission.outer,
     emission.tier, emission.steps, emission.cap].join("|");
   const hit = reaches.get(source);
   if (hit?.key === key) return hit.value;
@@ -147,7 +152,13 @@ export function reachOf(entry) {
   if (own.length) {
     const removed = own.flatMap((area) => area.paths);
     const floors = own.map((area) => floorOf(source, path, area, emission)).filter(Boolean);
-    const lit = floors.flatMap((floor) => floor.paths);
+    // Low-light vision can extend the visible light beyond the spell's own reach.
+    // Project the authored radius onto the same floor as the illumination.
+    const lit = floors.flatMap((floor) => {
+      if (cancelRadius >= emission.outer) return floor.paths;
+      const r = radiusBelow(cancelRadius, dropPixels(source, floor.area));
+      return r > 0 ? intersection(floor.paths, [discPath(source.x, source.y, r)]) : [];
+    });
     value = {
       key, areas: own, floors,
       flat: difference([path], removed),

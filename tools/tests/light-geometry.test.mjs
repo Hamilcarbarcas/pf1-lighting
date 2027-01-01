@@ -1,4 +1,5 @@
 // Run with PF1_CLIPPER_PATH set to Foundry's clipper.js, or with clipper-lib@6.4.2 installed.
+import { containsPoint } from "../../src/scripts/geometry.mjs";
 import assert from "node:assert/strict";
 import { TIER, darknessTable } from "../../src/scripts/model/tiers.mjs";
 import { evaluate } from "../../src/scripts/model/evaluate.mjs";
@@ -146,5 +147,16 @@ test("only the light that moved is rebuilt, and an unchanged sweep reuses its ra
     const after = paint();
     assert.ok(after[0] !== before, path);
     assert.ok(after[1] === still, path);
+  });
+});
+
+test("the light ramp only answers inside the part of a torch that survives Darkness", () => {
+  scene([source("torch", 10), source("darkness")]);
+  eachPath((path) => {
+    const ramps = paint();
+    const lit = x => ramps.some(r => containsPoint(r.outline, { x, y: 0.5 }));
+    assert.ok(ramps.length > 0);
+    assert.equal(lit(10), false, path);
+    assert.equal(lit(25), true, path);
   });
 });

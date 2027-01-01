@@ -221,7 +221,7 @@
       "Magical": "Magical",
       "MagicalHint": "Magical light of a higher level than a darkness overrides it.",
       "Daylight": "Counts as <em>Daylight</em>",
-      "DaylightHint": "Annihilates with a darkness of its own level or lower - both effects vanish where they overlap.",
+      "DaylightHint": "Restores ambient and mundane light where magical darkness overlaps and no other light spell penetrates it.",
       "Brightness": "Brightness",
       "BrightnessHint": "The level this light provides outright, out to that radius.",
       "Increase": "Increase Brightness",
@@ -256,6 +256,7 @@
     },
     "Readout": {
       "CancelledOne": "darkness cancelled by daylight",
+      "CancelledWithRoom": "daylight negates magical darkness here, but a local limit remains",
       "CancelledMany": "darkness effects cancelled by daylight",
       "NoEffect": "darkness present, no effect",
       "ReducedFrom": "reduced from {tier}",

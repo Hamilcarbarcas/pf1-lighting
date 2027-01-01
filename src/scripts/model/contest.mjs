@@ -4,8 +4,8 @@
  * Pure rules: resolved emitters and suppressors in, what wins out. Shared by `evaluate()` (a point)
  * and `field()` (a cell).
  *
- * Model B (§4.1): highest level wins, equal levels go to the suppressor. One winning suppressor,
- * applied once; suppressors never compose (Appendix A.4).
+ * The highest spell level sets the threshold for piercing darkness. Each darkness is
+ * evaluated against the same ambient light and the darkest independent result wins.
  *
  * The order:
  *
@@ -88,10 +88,7 @@ export const DEFAULT_EMITTER = Object.freeze({
   kind: "mundane",
   level: 0,
 
-  /**
-   * Daylight: annihilates with suppressors of its own level or lower. Both vanish where they
-   * overlap, as if neither had been cast; other sources there are unsuppressed.
-   */
+  // Daylight can restore ambient and mundane light after ordinary spells are tested.
   cancelsDarkness: false,
 });
 
@@ -169,30 +166,41 @@ export function eligibilityFn(spec) {
   return ELIGIBILITY_PRESETS[key] ?? ELIGIBILITY_PRESETS.darkness;
 }
 
-/**
- * Does this emitter strip a suppressor of its force where the two overlap? Only daylight. A
- * surviving higher-level light leaves the region standing and lights the ground it produced;
- * daylight takes the region away (`field.resolveRegions` cuts it).
- *
- * @param {object} emitter
- * @param {object} suppressor
- * @returns {boolean}
- */
-export function breaks(emitter, suppressor) {
-  return emitter.cancelsDarkness === true && emitter.level >= suppressor.level;
+/** Stable tie-breaker for attribution, including otherwise identical castings. */
+export function compareBlockers(a, b) {
+  if (a.level !== b.level) return b.level - a.level;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
 }
 
-/**
- * May this suppressor put this emitter out entirely? Entitled to block it, and not annihilated by
- * it first. Used by §3.3.1's origin rule; shared so it cannot drift from the pointwise contest.
- *
- * @param {object} suppressor
- * @param {object} emitter
- * @returns {boolean}
- */
-export function extinguishes(suppressor, emitter) {
-  if (breaks(emitter, suppressor)) return false;
-  return eligibilityFn(suppressor.eligibility)(emitter, suppressor);
+export function strongestBlocker(suppressors) {
+  return suppressors.reduce((a, b) => compareBlockers(a, b) <= 0 ? a : b);
+}
+
+/** Only magical darkness participates in the special Daylight interaction. */
+export function magicalDarkness(s) {
+  return s.level >= 1 && eligibilityFn(s.eligibility) === ELIGIBILITY_PRESETS.darkness;
+}
+
+/** Ordinary, level-zero reductions describe prevailing conditions. */
+export function mundaneDarkness(s) {
+  return (s.level ?? 0) === 0 && eligibilityFn(s.eligibility) === ELIGIBILITY_PRESETS.darkness;
+}
+
+export function countsAsDaylight(e) {
+  return e.kind === "magical" && e.cancelsDarkness === true;
+}
+
+/** Low-light vision can extend perceived illumination but never a spell's area of effect. */
+export function pierces(e, s) {
+  return e.kind === "magical" && !countsAsDaylight(e) && e.inSpellArea !== false && e.level > s.level;
+}
+
+/** Paizo, Illuminating Darkness §§5–6. Also used when only ambient spill is being sampled. */
+export function daylightNegates(emitters, blocker) {
+  return magicalDarkness(blocker)
+    && emitters.some((e) => countsAsDaylight(e) && e.inSpellArea !== false)
+    && !emitters.some((e) => pierces(e, blocker));
 }
 
 /* -------------------------------------------- */
@@ -214,41 +222,10 @@ export function applyTransform(B, transform, floor = TIER.DARK) {
   }
 }
 
-/* -------------------------------------------- */
-/*  Mutual annihilation (daylight)              */
-/* -------------------------------------------- */
-
-/**
- * Resolve *daylight*-style annihilation before the contest runs. A pre-pass: it decides what reaches
- * the contest. A canceller is spent only if it cancelled something.
- *
- * @param {object[]} emitters
- * @param {object[]} suppressors
- * @returns {{emitters: object[], suppressors: object[], negated: object[]}}
- */
-function annihilate(emitters, suppressors) {
-  const cancellers = emitters.filter((e) => e.cancelsDarkness);
-  if (!cancellers.length || !suppressors.length) {
-    return { emitters, suppressors, negated: [] };
-  }
-
-  const negated = new Set();
-  const spent = new Set();
-
-  for (const canceller of cancellers) {
-    const victims = suppressors.filter((s) => s.level <= canceller.level);
-    if (!victims.length) continue;
-    for (const victim of victims) negated.add(victim);
-    spent.add(canceller);
-  }
-
-  if (!negated.size) return { emitters, suppressors, negated: [] };
-
-  return {
-    emitters: emitters.filter((e) => !spent.has(e)),
-    suppressors: suppressors.filter((s) => !negated.has(s)),
-    negated: [...negated],
-  };
+/** Compare actual reductions before attributing equal results to the stronger spell. */
+export function compareReductions(a, b, ambient) {
+  return applyTransform(ambient, a.transform, a.floor) - applyTransform(ambient, b.transform, b.floor)
+    || compareBlockers(a, b);
 }
 
 /* -------------------------------------------- */
@@ -259,18 +236,15 @@ function annihilate(emitters, suppressors) {
  * @typedef {object} ContestResult
  * @property {number} B - Resolved brightness, 0..1
  * @property {number} baseline - What `B` would have been with no suppressor present
- * @property {object|null} winner - The strongest suppressor present, if any
+ * @property {object|null} winner - The source determining the darkness tier, if any
  * @property {boolean} applied - Whether that suppressor changed the outcome
- * @property {object[]} negated - Suppressors struck out by a *daylight*-style canceller
- *   before the contest ran. Those emitters are removed too, so a region where the two
- *   overlap resolves as if neither spell had been cast.
+ * @property {object[]} negated - Darkness temporarily negated at this point by Daylight.
  */
 
 /**
  * Resolve emitters against suppressors at one place.
  *
- * `winner` and `applied` are separate: a darkness under a surviving level-3 light is the strongest
- * suppressor and may still change nothing. `applied` is `B < baseline`. Consumers of `winner`
+ * `winner` and `applied` are separate: a darkness under a surviving light may still change nothing. `applied` is `B < baseline`. Consumers of `winner`
  * (`resolveTier`'s floor, `vision/blindness`) gate on the resolved tier first.
  *
  * @param {{B: number, kind: string, level: number}[]} emitters - Each with the
@@ -286,35 +260,55 @@ export function contest(allEmitters, allSuppressors) {
   }
 
   // {@link stack}, over the original set: `baseline` is this place with no darkness anywhere.
-  const brightest = (list) => stack(list);
-  const baseline = brightest(allEmitters);
+  const baseline = stack(allEmitters);
+  const negated = [];
+  if (!allSuppressors.length) return { B: baseline, baseline, winner: null, applied: false, negated };
 
-  // Daylight removes effects from play before the contest.
-  const { emitters, suppressors, negated } = annihilate(allEmitters, allSuppressors);
-
-  if (!suppressors.length) {
-    return { B: brightest(emitters), baseline, winner: null, applied: false, negated };
+  const blocker = strongestBlocker(allSuppressors);
+  if (daylightNegates(allEmitters, blocker)) {
+    // The failed spells stay suppressed. Removing darkness first would relight them.
+    const prevailing = allEmitters.filter((e) => e.kind !== "magical");
+    const remaining = allSuppressors.filter((s) => !magicalDarkness(s));
+    const result = contest(prevailing, remaining);
+    return { ...result, baseline, negated: allSuppressors.filter(magicalDarkness) };
   }
 
-  // One winner, never a composition. Ties go to the first.
-  const strongest = suppressors.reduce((best, s) => (s.level > best.level ? s : best));
-  const isEligible = eligibilityFn(strongest.eligibility);
+  const isEligible = eligibilityFn(blocker.eligibility);
 
   // Blocked, over or ground (see the header). Equal-level magical light is blocked by the
   // `darkness` preset, so the suppressor prevails (§4.1).
   const over = [];
   const ground = [];
-  for (const e of emitters) {
-    if (isEligible(e, strongest)) continue;
+  for (const e of allEmitters) {
+    if (isEligible(e, blocker)) continue;
+    if (e.kind === "magical" && e.inSpellArea === false && magicalDarkness(blocker)) continue;
     (e.kind === "ambient" ? ground : over).push(e);
   }
 
-  // Step 2: the transform acts on the ground only.
-  const B0 = applyTransform(brightest(ground), strongest.transform, strongest.floor ?? TIER.DARK);
+  // Heightening increases the threshold, not the number of steps. The source
+  // determining the tier also supplies the floor and shadow properties.
+  let base = stack(ground);
+  let room = null;
+  for (const s of allSuppressors) {
+    if (mundaneDarkness(s) && (!room || compareReductions(s, room, base) < 0)) room = s;
+  }
+  let winner = mundaneDarkness(blocker) ? room : blocker;
+  if (magicalDarkness(blocker)) {
+    // Resolve the prevailing room once. Spells share that same starting point.
+    if (room) base = applyTransform(base, room.transform, room.floor);
+    for (const s of allSuppressors) {
+      if (s !== blocker && magicalDarkness(s) && compareReductions(s, winner, base) < 0) winner = s;
+    }
+  }
+  let B0 = applyTransform(base, winner.transform, winner.floor);
+  if (room && magicalDarkness(blocker) && B0 > base) {
+    B0 = base;
+    winner = room;
+  }
 
   // Step 3: surviving light stacks over `B0`, a zone-less absolute entry. Skipped with nothing
   // over: `stack` would lift `B0 = 0` to Dark's ceiling.
   const B = over.length ? stack([{ B: B0 }, ...over]) : B0;
 
-  return { B, baseline, winner: strongest, applied: B < baseline, negated };
+  return { B, baseline, winner, applied: B < baseline, negated };
 }

@@ -97,7 +97,7 @@ export function sync({ force = false } = {}) {
   lastField = current;
 
   const t0 = performance.now();
-  const byRank = ringsByRank(current.cells);
+  const byRank = ringsByRank(current.shadowCells);
 
   const next = new Set();
   const Edge = foundry.canvas.geometry.edges.Edge;

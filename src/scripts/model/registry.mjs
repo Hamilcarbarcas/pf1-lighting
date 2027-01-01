@@ -11,7 +11,7 @@
 import { MODULE_ID, isSynthetic } from "../constants.mjs";
 import { baseRadiusOf, brightnessAt, contributionAt, emissionOf, ZONE } from "./ramp.mjs";
 import { intersection } from "../geometry.mjs";
-import { breaks, DEFAULT_EMITTER, DEFAULT_SUPPRESSOR, extinguishes } from "./contest.mjs";
+import { DEFAULT_EMITTER, DEFAULT_SUPPRESSOR, countsAsDaylight, eligibilityFn, ELIGIBILITY_PRESETS } from "./contest.mjs";
 import { TIER, tierCeiling, tierFromDarkness } from "./tiers.mjs";
 import { ambientTierAt } from "./areas.mjs";
 import * as sunken from "./sunken.mjs";
@@ -208,11 +208,14 @@ class EmitterEntry extends Entry {
   /* ------------------------------------------ */
 
   /**
-   * Authored radius, unmultiplied: how far this emitter cancels darkness (§4.4a). `Infinity` with no
+   * Authored radius, unmultiplied: how far this emitter can affect darkness (§4.4a). `Infinity` with no
    * document, falling back to the source's shape.
    */
   get cancelRadius() {
-    if (this.#cancelRadius === undefined) this.#cancelRadius = baseRadiusOf(this.source) ?? Infinity;
+    if (this.#cancelRadius === undefined) {
+      const hasBand = this.emission?.steps > 0;
+      this.#cancelRadius = baseRadiusOf(this.source, hasBand) ?? (hasBand ? Infinity : this.emission?.inner ?? 0);
+    }
     return this.#cancelRadius;
   }
 
@@ -223,30 +226,34 @@ class EmitterEntry extends Entry {
    * Radius half of {@link cancels}, for `emittersAt`, which has already proved containment (§9.9).
    *
    * @param {{x: number, y: number}} point
+   * @param {object|null} [floor] A sunken area reached through its opening
    * @returns {boolean}
    */
-  withinCancelRadius(point) {
+  withinCancelRadius(point, floor = null) {
     const r = this.cancelRadius;
     if (!Number.isFinite(r)) return true;
-    return Math.hypot(point.x - this.source.x, point.y - this.source.y) <= r;
+    const drop = floor ? sunken.dropPixels(this.source, floor) : 0;
+    return r > drop && Math.hypot(point.x - this.source.x, point.y - this.source.y, drop) <= r;
   }
 
   /**
-   * Does this emitter annihilate a suppressor at this point? Containment and radius, so walls stop it.
+   * Can this emitter negate darkness at this point? Containment and radius, so walls stop it.
    *
-   * @param {{x: number, y: number}} point
+   * @param {{x: number, y: number, elevation?: number}} point
    * @returns {boolean}
    */
   cancels(point) {
-    if (this.cancelsDarkness !== true || this.isGlobal) return false;
+    if (!countsAsDaylight(this) || this.isGlobal) return false;
     if (!this.contains(point)) return false;
-    return this.withinCancelRadius(point);
+    const area = sunken.areaAt(point);
+    const emission = area ? sunken.emissionAt(this, point, area) : this.emission;
+    return !!emission && this.withinCancelRadius(point, emission === this.emission ? null : area);
   }
 
   /**
-   * Area within which this emitter annihilates, as Clipper paths. DESIGN.md §4.1.2, §4.4a.
+   * Area within which this emitter can affect darkness, as Clipper paths. DESIGN.md §4.1.2, §4.4a.
    * `shape ∩ disc(origin, cancelRadius)` is exactly the sweep at the smaller radius. `[path]` with no
-   * multiplier in effect; cached on `shape` identity.
+   * multiplier in effect. A wall-limited outline can stay fixed as its origin moves.
    *
    * @param {number} scale
    * @returns {{X: number, Y: number}[][]}
@@ -264,26 +271,22 @@ class EmitterEntry extends Entry {
     // `source.radius`, not the shape's extent: a bounding box would clear a square whose corners
     // fall outside the disc.
     const r = this.cancelRadius;
+    if (r <= 0) return [];
     if (!Number.isFinite(r) || (this.source.radius ?? 0) <= r) return [path];
 
-    if (this.#cancelRef === this.shape && this.#cancelScale === scale) return this.#cancelPaths;
+    const { x, y } = this.source;
+    const cached = this.#cancelDisc;
+    if (cached?.shape === this.shape && cached.scale === scale && cached.x === x && cached.y === y) {
+      return cached.paths;
+    }
 
-    this.#cancelRef = this.shape;
-    this.#cancelScale = scale;
-    return (this.#cancelPaths = intersection(
-      [path],
-      [discPath(this.source.x, this.source.y, r, scale)]
-    ));
+    const paths = intersection([path], [discPath(x, y, r, scale)]);
+    this.#cancelDisc = { shape: this.shape, scale, x, y, paths };
+    return paths;
   }
 
-  /** @type {PIXI.Polygon|undefined} */
-  #cancelRef;
-
-  /** @type {number|undefined} */
-  #cancelScale;
-
-  /** @type {{X: number, Y: number}[][]} */
-  #cancelPaths = [];
+  /** @type {{shape: PIXI.Polygon, scale: number, x: number, y: number, paths: {X: number, Y: number}[][]}|undefined} */
+  #cancelDisc;
 }
 
 /** A circle as a Clipper path. 60 segments, matching `vision/umbra.discPath`. */
@@ -309,6 +312,7 @@ class SuppressorEntry extends Entry {}
 let emitterList = null;
 let activeEmitterList = null;
 let suppressorList = null;
+let originSuppressors = [];
 let generation = 0;
 
 /** Where everything stood when the origin marks were made; see {@link placementChanged}. */
@@ -385,49 +389,29 @@ function buildSuppressors() {
   return out;
 }
 
-/**
- * Put out every emitter standing inside a suppressor entitled to block it. DESIGN.md §3.3.1. A torch
- * carried into a darkness goes out; it does not light ground beyond the bubble.
- *
- * Marked, not removed: the renderer and readouts read {@link emitters}; resolution reads
- * {@link activeEmitters}. Except where a daylight cancels the darkness at the origin (§4.1.2;
- * reach per {@link EmitterEntry#cancels}).
- */
-function markOriginSuppression(emitterEntries, suppressorEntries) {
-  for (const emitter of emitterEntries) emitter.suppressedAtOrigin = false;
-  if (!suppressorEntries.length) return;
-
-  // Empty on nearly every scene, which keeps the inner test off the common path.
-  const cancellers = emitterEntries.filter((e) => e.cancelsDarkness && !e.isGlobal);
-
-  for (const emitter of emitterEntries) {
-    // Global illumination has no origin to stand anywhere.
-    if (emitter.isGlobal) continue;
-    const origin = { x: emitter.source.x, y: emitter.source.y };
-    for (const suppressor of suppressorEntries) {
-      if (!extinguishes(suppressor, emitter)) continue;
-      if (!suppressor.contains(origin)) continue;
-      // Cancelled here by a daylight.
-      if (cancellers.some((c) => breaks(c, suppressor) && c.cancels(origin))) continue;
-      emitter.suppressedAtOrigin = true;
-      break;
-    }
+/** Spell overlap is local. Only custom, whole-source suppressors can extinguish at origin. */
+function markOriginSuppression() {
+  for (const e of emitterList) {
+    e.suppressedAtOrigin = !e.isGlobal && originSuppressors.some((s) =>
+      eligibilityFn(s.eligibility)(e, s) && s.contains(e.source)
+    );
   }
 }
 
 function rebuild() {
   emitterList = buildEmitters();
   suppressorList = buildSuppressors();
+  originSuppressors = suppressorList.filter((s) => eligibilityFn(s.eligibility) !== ELIGIBILITY_PRESETS.darkness);
   placement = [];
-  placementChanged();
-  markOriginSuppression(emitterList, suppressorList);
+  if (originSuppressors.length) placementChanged();
+  markOriginSuppression();
   activeEmitterList = emitterList.filter((entry) => !entry.suppressedAtOrigin);
   generation++;
 }
 
 /**
  * Has anything {@link markOriginSuppression} reads moved since the last call? Compared in place: this
- * runs on every point query while a suppressor is on the scene.
+ * runs on every point query while a whole-source suppressor is on the scene.
  */
 function placementChanged() {
   let changed = false;
@@ -440,13 +424,11 @@ function placementChanged() {
     i++;
   };
   // A new object on every `initialize`, so position, radius and rotation are covered.
-  for (const { source } of suppressorList) see(source.shape);
-  for (const { source, isGlobal, cancelsDarkness } of emitterList) {
+  for (const { source } of originSuppressors) see(source.shape);
+  for (const { source, isGlobal } of emitterList) {
     if (isGlobal) continue;
     see(source.x);
     see(source.y);
-    // A daylight spares the lights its own area reaches.
-    if (cancelsDarkness) see(source.shape);
   }
   return changed;
 }
@@ -458,8 +440,8 @@ function placementChanged() {
  */
 function settle() {
   if (emitterList === null) return rebuild();
-  if (!suppressorList.length || !placementChanged()) return;
-  markOriginSuppression(emitterList, suppressorList);
+  if (!originSuppressors.length || !placementChanged()) return;
+  markOriginSuppression();
   const active = emitterList.filter((entry) => !entry.suppressedAtOrigin);
   if (active.length === activeEmitterList.length && active.every((e, i) => e === activeEmitterList[i])) return;
   activeEmitterList = active;
@@ -475,6 +457,7 @@ export function invalidate() {
   emitterList = null;
   activeEmitterList = null;
   suppressorList = null;
+  originSuppressors = [];
 }
 
 /**
@@ -517,11 +500,10 @@ export function suppressors() {
 /**
  * Emitters reaching a point, each with the zone it reaches through. `B` is a lower bound over unlit
  * ground; `contest.stack` gives the answer (§3.2.1). Reaching is tested on the zone, so a band worth
- * nothing against Dark still stacks. `cancelsDarkness` is per point (§4.4a), and this is what
- * `contest.annihilate` sees.
+ * nothing against Dark still stacks. `inSpellArea` excludes the low-light extension (§4.4a).
  *
  * @param {{x: number, y: number, elevation?: number}} point
- * @returns {{entry: EmitterEntry, B: number, zone: number, cancelsDarkness: boolean, tier?: number,
+ * @returns {{entry: EmitterEntry, B: number, zone: number, inSpellArea: boolean, tier?: number,
  *   steps?: number, cap?: number}[]}
  */
 export function emittersAt(point) {
@@ -539,8 +521,7 @@ export function emittersAt(point) {
       entry,
       B: entry.brightnessAt(point, TIER.DARK, emission),
       // Containment already established: only the radius half.
-      cancelsDarkness:
-        entry.cancelsDarkness === true && !entry.isGlobal && entry.withinCancelRadius(point),
+      inSpellArea: entry.kind !== "magical" || entry.withinCancelRadius(point, emission === entry.emission ? null : area),
       ...contribution,
     });
   }

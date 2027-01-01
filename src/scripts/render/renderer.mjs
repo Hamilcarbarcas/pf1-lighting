@@ -25,7 +25,7 @@ import {
   emitters as allEmitters,
   suppressors as registrySuppressors,
 } from "../model/registry.mjs";
-import { TIER, stepTier, tierOf } from "../model/tiers.mjs";
+import { TIER, raiseTier, tierOf } from "../model/tiers.mjs";
 import { levelForTier } from "./levels.mjs";
 import * as ambientTakeover from "./ambient.mjs";
 import * as clip from "./clip.mjs";
@@ -154,7 +154,7 @@ function levelsFor(emission, base) {
   if (!emission) return { inner: undefined, band: undefined, tiers: undefined };
   const bandTier = Math.max(
     base,
-    Math.min(stepTier(base, emission.steps ?? 1), emission.cap ?? emission.tier)
+    raiseTier(base, emission.steps ?? 1, emission.cap ?? emission.tier)
   );
   return {
     inner: levelForTier(emission.tier, base),
@@ -225,7 +225,7 @@ export function rebuild({ force = false } = {}) {
   const stacked = drawStacks(current.cells, sceneTier);
   // `ambient` and `dark` ground goes to the texture, observer-relative (§4.3): `render/paint.mjs`.
   const takeover = ambientTakeover.isEnabled();
-  const darkness = drawDarkness(current.cells, sceneTier, restage, takeover);
+  const darkness = drawDarkness(current.shadowCells, sceneTier, restage, takeover);
   pool.finish();
 
   // §7.0, §4.3: the ground's tiers, clamped for whoever is looking. Forced: the field just changed.
