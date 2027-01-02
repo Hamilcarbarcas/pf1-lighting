@@ -34,6 +34,7 @@ import * as revealed from "./revealed.mjs";
 import * as unexplored from "./unexplored.mjs";
 import * as sunken from "./model/sunken.mjs";
 import * as readout from "./ui/readout.mjs";
+import * as breakdown from "./ui/breakdown.mjs";
 import * as cellOverlay from "./ui/cell-overlay.mjs";
 import * as lightConfig from "./ui/light-config.mjs";
 import * as sceneConfig from "./ui/scene-config.mjs";
@@ -237,6 +238,7 @@ Hooks.once("init", () => {
   // clamp (§3.4).
   spill.registerHooks();
   readout.registerHooks();
+  breakdown.registerSceneControls();
   cellOverlay.registerHooks();
   lightConfig.registerHooks();
   sceneConfig.registerHooks();

@@ -569,6 +569,15 @@ class Companion {
 /** Key → Companion, for the current scene only. */
 const live = new Map();
 
+/** Read the current labels on demand. Renaming an effect can reuse its source. */
+export function effectLabels() {
+  const labels = new Map();
+  if (game.user.isGM) {
+    for (const { source, record } of live.values()) labels.set(source.sourceId, record.label);
+  }
+  return labels;
+}
+
 /** Levels whose region shapes need re-clipping against moved darkness edges. */
 const dirtyLevels = new Set();
 
