@@ -286,6 +286,10 @@
     },
     "Effects": {
       "Title": "Light Effects",
+      "Cover": "Cover this effect",
+      "Uncover": "Uncover this effect",
+      "Covered": "Covered",
+      "Unavailable": "This effect is unavailable or has changed. Refresh and check its source, duration and fuel.",
       "Control": "Light effects on this scene",
       "Empty": "Nothing on this scene is carrying a light effect.",
       "Anchor": "On",

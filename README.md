@@ -310,6 +310,12 @@ The **lighting controls** section has a new button that opens a list of every li
 current scene - what it is on, what it emits, its source, what fuel it uses, and when it ends. 
 Clicking an entry's name pans to it; the **×** disables that light source.
 
+GMs can use the eye icon to **Cover** or **Uncover** an attached light or darkness effect.
+Covering a source hides its emission and token badge while its duration and fuel use continue.
+Other effects on the same bearer are unaffected. Uncovering restores the effect at the bearer's
+current position if the source is still valid. A different item chosen in the same HUD slot
+starts uncovered. Use **×** to end the effect.
+
 ## Overlapping increases
 
 Overlapping regions that increase a light level stack, up to the cap configured on each light source.

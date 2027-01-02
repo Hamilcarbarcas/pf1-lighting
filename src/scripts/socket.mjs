@@ -11,11 +11,10 @@
  * taken, because a second writer makes the array unsafe. One writer also puts §12.4's resolution in
  * one place.
  *
- * ## Two operations
+ * ## Operations
  *
- * `apply` and `clear` are the only mutations §12 has: every trigger in §12.7 reduces to one of the
- * two, so they are generic primitives, not per-feature handlers. A generic document-update primitive
- * would let any client hand the GM an arbitrary update, and move record resolution to the callers.
+ * Owners can request `apply` and `clear`. Cover changes and fuel settlement are GM-only.
+ * Item transfers run locally on the writer, in the same queue as the other operations.
  *
  * ## The relay is not an authorization bypass
  *
@@ -71,6 +70,12 @@ function enqueue(key, task) {
     if (queues.get(key) === link) queues.delete(key);
   });
   return next;
+}
+
+/** Run a GM-local inventory change in the same queue as relayed updates. */
+export function localWrite(doc, task) {
+  if (!isWriter()) return null;
+  return enqueue(doc.uuid, task);
 }
 
 /**
