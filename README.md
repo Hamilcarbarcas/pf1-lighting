@@ -25,6 +25,7 @@ A complete overhaul of Foundry's lighting system to match Pathfinder 1e's rules 
     - [Light badges](#light-badges)
     - [Fuel](#fuel)
     - [Light on an item](#light-on-an-item)
+    - [Aim one directional light](#aim-one-directional-light)
     - [Light Effects Menu](#light-effects-menu)
   - [Overlapping increases](#overlapping-increases)
   - [Ambient lighting changes](#ambient-lighting-changes)
@@ -226,7 +227,7 @@ Eleven presets ship with the module:
 | Candle | +1 step to 5 ft |
 | Torch | normal to 20 ft, +1 to 40 |
 | Lamp, common | normal to 15 ft, +1 to 30 |
-| Lantern, bullseye | normal to 60 ft, +1 to 120 |
+| Lantern, bullseye | 90° cone, normal to 60 ft, +1 up to normal to 120 ft |
 | Lantern, hooded | normal to 30 ft, +1 to 60 |
 | Sunrod | normal to 30 ft, +1 to 60 |
 | *Continual flame* | magical, level 2 - normal to 20 ft, +1 to 40 |
@@ -338,6 +339,21 @@ carried over. Moving one torch out of a stack leaves the light where it was.
 
 Many basic light items are already configured to be recognized by this system. **Edit Light Sources** 
 in the mod's settings allows for custom registration of more items.
+
+### Aim one directional light
+
+Right-click the token HUD light button and choose **Aim light** for a cone you control.
+GMs can also use the crosshairs in **Light Effects**. Move the pointer to preview the
+full cone before wall clipping. Click to confirm, or cancel with Escape or right-click.
+The light stays pointed in that map direction as the bearer moves and turns.
+Choose **Follow bearer rotation** to return to the default. Walls clip the actual light.
+Handing a lit lantern to another bearer keeps its direction and remaining fuel.
+
+The stock bullseye uses the [lantern distances](https://legacy.aonprd.com/coreRulebook/equipment.html)
+and the [quarter-circle convention for cones](https://legacy.aonprd.com/coreRulebook/magic.html).
+Existing lights and saved preset tables keep their angles. The default equipment
+list accepts both **Bullseye lantern** and **Lantern, bullseye**. Add the
+compendium name as an alias in Edit Light Sources if you use a saved list.
 
 ### Light on an item
 

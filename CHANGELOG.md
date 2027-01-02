@@ -10,10 +10,12 @@
 ## [Unreleased]
 
 ### Added
+- GMs and token owners can aim individual cone lights or have them follow the bearer’s facing.
 - Light sources on the Inventory tab have a flame that lights them or puts them out, and a tag with the fuel left when lit or partly used.
 - The Light section of an item shows the fuel left in it, which a GM can change.
 
 ### Changed
+- New bullseye lanterns use a 90° cone. Both common inventory names are recognized.
 - Lanterns and lamps use up a flask of oil when lit instead of when it burns out, and keep what is left inside them. A part-full one can be lit with no oil in the pack, and keeps burning when handed to someone else.
 - The token HUD's light list shows the fuel left in a lantern or a partly burned torch as a bar under its icon.
 

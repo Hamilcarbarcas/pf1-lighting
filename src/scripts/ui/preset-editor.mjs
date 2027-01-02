@@ -63,6 +63,7 @@ const blankPreset = () => ({
   // Every appearance field (`model/presets.APPEARANCE`), so a previous preset's values cannot survive
   // a swap.
   light: {
+    angle: 360,
     bright: 20,
     dim: 40,
     color: null,
