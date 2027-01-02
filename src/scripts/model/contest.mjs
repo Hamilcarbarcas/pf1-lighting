@@ -27,7 +27,7 @@
  * | ground | the ambient | what the transform acts on |
  */
 
-import { TIER, reduceTiers, clampToTier, stepTier, tierCeiling, tierOf } from "./tiers.mjs";
+import { TIER, reduceTiers, clampToTier, raiseTier, tierCeiling, tierOf } from "./tiers.mjs";
 import { ZONE } from "./ramp.mjs";
 
 /* -------------------------------------------- */
@@ -35,35 +35,22 @@ import { ZONE } from "./ramp.mjs";
 /* -------------------------------------------- */
 
 /**
- * Resolve a set of emitters at one place into a brightness. Set levels contend (§4.2), bands sum:
- *
- * ```
- * A      = max(every covering inner zone)
- * Σn     = sum of `steps` over every covering band
- * ceil   = max of `cap` over those same bands
- * result = max(A, min(A + Σn, ceil))
- * ```
- *
- * - `ceil` is the max of the caps: a cap states what one source can do alone.
- * - The outer `max(A, …)` stops a low cap darkening brighter ground, as core's shader does
- *   (`base-lighting.mjs:380`).
- *
- * Bands read only `A`, never each other: two passes, no fixed point.
- *
- * @param {{zone?: number, B?: number, emission?: object}[]} emitters - Each carrying the zone
- *   it contributes through *here*, as resolved by the caller
- * @returns {number} Brightness, 0..1
+ * Start with the brightest fixed illumination, then apply increases in ascending
+ * ceiling order. Group equal ceilings to avoid sorting or allocating on point queries.
  */
 export function stack(emitters) {
-  let absolute = -Infinity;
-  let steps = 0;
-  let ceiling = -Infinity;
+  let absolute = TIER.DARK;
+  let dim = 0;
+  let normal = 0;
+  let bright = 0;
 
   for (const e of emitters) {
     if (e.zone === ZONE.BAND) {
-      steps += e.steps ?? 0;
-      // Falls back to the light's own tier, as `light-ramps.zonesFor` and the renderer do.
-      ceiling = Math.max(ceiling, e.cap ?? e.tier ?? TIER.NORMAL);
+      if (!(e.steps > 0)) continue;
+      const cap = e.cap ?? e.tier ?? TIER.NORMAL;
+      if (cap === TIER.DIM) dim += e.steps;
+      else if (cap === TIER.NORMAL) normal += e.steps;
+      else if (cap >= TIER.BRIGHT) bright += e.steps;
     } else if (e.zone === ZONE.INNER) {
       absolute = Math.max(absolute, e.tier ?? TIER.DARK);
     } else if (e.B > 0) {
@@ -72,11 +59,10 @@ export function stack(emitters) {
     }
   }
 
-  if (absolute === -Infinity) absolute = TIER.DARK;
-  if (!steps) return tierCeiling(absolute);
-
-  const raised = Math.min(stepTier(absolute, steps), ceiling);
-  return tierCeiling(Math.max(absolute, raised));
+  if (dim) absolute = raiseTier(absolute, dim, TIER.DIM);
+  if (normal) absolute = raiseTier(absolute, normal, TIER.NORMAL);
+  if (bright) absolute = raiseTier(absolute, bright, TIER.BRIGHT);
+  return tierCeiling(absolute);
 }
 
 /* -------------------------------------------- */

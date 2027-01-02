@@ -442,10 +442,11 @@ function offsetPaths(paths, delta) {
  *
  * @param {object} cell - A `stack` cell: `polygon`, `tier`, `base`, `holes`
  * @param {number} base - The ground tier beneath it
- * @param {number} index
+ * @param {string} id
+ * @param {number} elevation - Height of the lowest participating light
  * @returns {object|null}
  */
-function stackRampFor(cell, base, index) {
+function stackRampFor(cell, base, id, elevation) {
   if (!(cell.polygon?.points?.length >= 6)) return reject("stack cell has no polygon");
 
   const table = darknessTable();
@@ -510,21 +511,21 @@ function stackRampFor(cell, base, index) {
   const bounds = new PIXI.Rectangle(minX, minY, maxX - minX, maxY - minY);
 
   return {
-    id: `${MODULE_ID}.stack.${index}`,
+    id,
     kind: "light",
     // As a light: the overlap is brighter than either band beneath, so it wins.
     blendMode: "MIN_COLOR",
     sortLevel: LIGHT_SORT,
     // §6.2.12. The lowest participant: the overlap reaches a roof only if every light making it does.
     // No emitters gives `Infinity`, which `elevationBand` reads as ground.
-    elevation: Math.min(...(cell.emitters ?? []).map((emitter) => emitter.source?.elevation ?? 0)),
+    elevation,
     nominal: level,
     vertices: new Float32Array(out.vertices),
     levels: new Float32Array(out.levels),
     indices: new Uint32Array(out.indices),
     bounds,
     // So `getDarknessLevel` answers from the overlap rather than from the lights under it.
-    outline: [cell.polygon],
+    outline: [cell.polygon, ...(cell.holes ?? [])],
     debug: {
       x: bounds.x + bounds.width / 2,
       y: bounds.y + bounds.height / 2,
@@ -609,22 +610,24 @@ export function rampsFrom(cells, sceneTier) {
       }
 
       const base = groundUnder(cell, sceneTier);
-      // `stackIndex` is only an id, advanced on every stack cell so it stays stable.
+      // A stationary polygon can survive a change in stack order or source elevation.
+      const id = `${MODULE_ID}.stack.${stackIndex++}`;
+      const elevation = Math.min(...(cell.emitters ?? []).map(e => e.source?.elevation ?? 0));
       const key = stackCacheKey(cell, base);
       const hit = cell.polygon ? stackCache.get(cell.polygon) : null;
       if (hit?.key === key) {
         // Its own counters, apart from the light cache's.
         stackReuses++;
-        stackIndex++;
         if (hit.ramp) {
           stackRamps++;
-          out.push(hit.ramp);
+          const ramp = hit.ramp;
+          out.push(ramp.id === id && ramp.elevation === elevation ? ramp : { ...ramp, id, elevation });
         }
         continue;
       }
 
       stackBuilds++;
-      const ramp = stackRampFor(cell, base, stackIndex++);
+      const ramp = stackRampFor(cell, base, id, elevation);
       // `null` is cached too.
       if (cell.polygon) stackCache.set(cell.polygon, { key, ramp });
       if (ramp) {

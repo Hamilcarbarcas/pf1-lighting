@@ -379,6 +379,12 @@ For example, torches increase the light level one step to a radius of 40 feet (t
 light). If two torches on a dark scene have overlapping areas, that area is increased two steps,
 providing normal light.
 
+The module starts with the brightest fixed illumination. It then applies increases from the
+lowest maximum to the highest, once per source. This keeps the result independent of placement
+order. Two increases capped at Dim can only get a dark room to Dim. Adding a single one-step
+increase capped at Bright then produces Normal. With two increases capped at Normal instead,
+that final increase can reach Bright. This ordering is the module's interpretation of mixed limits.
+
 Light colors do not add up where lights overlap: the strongest tint wins, so an overlap is only as
 colorful as its most colorful light.
 
