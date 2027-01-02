@@ -29,7 +29,7 @@ const isActiveGM = () => !!game.users?.activeGM?.isSelf;
 export const itemIdOf = (record) => record?.item ?? record?.fuel?.itemId ?? null;
 
 /** The HUD light on any of the actor's tokens that burns as this item, with its anchor. */
-function litBy(actor, itemId) {
+export function litBy(actor, itemId) {
   for (const anchor of companion.anchorsOf(actor)) {
     const record = companion.list(anchor).find((r) => r.id === HUD_ID && itemIdOf(r) === itemId);
     if (record) return { anchor, record };

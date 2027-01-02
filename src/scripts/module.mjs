@@ -46,6 +46,7 @@ import * as companion from "./model/companion.mjs";
 import * as lightingSocket from "./socket.mjs";
 import * as tokenHud from "./ui/token-hud.mjs";
 import * as tileHud from "./ui/tile-hud.mjs";
+import * as inventoryLight from "./ui/inventory-light.mjs";
 import * as tileConfig from "./ui/tile-config.mjs";
 import * as emitterPip from "./ui/emitter-pip.mjs";
 import * as lightItems from "./model/light-items.mjs";
@@ -211,6 +212,7 @@ Hooks.once("init", () => {
   // The Token HUD light button (§12.9) and the fuel clock (§12.8).
   tokenHud.registerHooks();
   tileHud.registerHooks();
+  inventoryLight.registerHooks();
   tileConfig.registerHooks();
   emitterPip.registerHooks();
   // Injected: `light-items` is read *by* `companion`'s consumers and must not import it back.

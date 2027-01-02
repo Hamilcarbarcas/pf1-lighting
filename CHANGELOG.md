@@ -9,9 +9,13 @@
 
 ## [Unreleased]
 
+### Added
+- Light sources on the Inventory tab have a flame that lights them or puts them out, and a tag with the fuel left when lit or partly used.
+- The Light section of an item shows the fuel left in it, which a GM can change.
+
 ### Changed
 - Lanterns and lamps use up a flask of oil when lit instead of when it burns out, and keep what is left inside them. A part-full one can be lit with no oil in the pack, and keeps burning when handed to someone else.
-- The token HUD's light list shows the time left in a part-full lantern.
+- The token HUD's light list shows the fuel left in a lantern or a partly burned torch as a bar under its icon.
 
 ### Fixed
 - Daylight restores the prevailing light when no other light spell penetrates magical darkness.

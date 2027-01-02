@@ -140,7 +140,7 @@ export function carriedBy(actor) {
     const entry = resolve(item);
     if (!entry) continue;
     const supply = entry.fuel && !ignoring ? supplyOf(actor, entry.fuel.item) : Infinity;
-    const left = entry.fuel && !ignoring && fillsFrom(item, entry.fuel) ? leftIn(actor, item, entry.fuel) : 0;
+    const left = entry.fuel && !ignoring && fillsFrom(item, entry.fuel) ? leftIn(item, entry.fuel) : 0;
     out.push({ item, entry, supply, left, exhausted: supply <= 0 && left <= 0 });
   }
   return out;
@@ -182,25 +182,74 @@ function tankOf(item, unit) {
 }
 
 /** `at` null: not burning. */
-function writeTank(item, left, at = null) {
+function writeTank(item, left, at = null, options = {}) {
   const path = `flags.${MODULE_ID}.${BURN_FLAG}`;
   const burn = item.getFlag(MODULE_ID, BURN_FLAG) ?? {};
   const changes = { [`${path}.left`]: Math.max(0, Math.round(left)) };
   if (at !== null) changes[`${path}.at`] = at;
   else if (burn.at !== undefined) changes[`${path}.at`] = _del;
   if (burn.carried !== undefined) changes[`${path}.carried`] = _del;
-  return item.update(changes);
+  return item.update(changes, options);
 }
 
 /** Time running backwards un-burns nothing. */
 const remaining = ({ left, at }, worldTime) => left - (at === null ? 0 : Math.max(0, worldTime - at));
 
-/** Seconds in a lantern now. `at` counts only while a light really burns as it: a stale one may remain. */
-function leftIn(actor, item, fuel) {
+/** The record burning as this item on one of its bearer's tokens here. */
+function burningAs(item) {
+  for (const doc of item.actor?.getActiveTokens?.(false, true) ?? []) {
+    const record = companionList(doc).find((r) => r.fuel?.itemId === item.id);
+    if (record) return record;
+  }
+  return null;
+}
+
+/** Seconds in a lantern. `at` counts only while a light really burns as it: a stale one may remain. */
+function leftIn(item, fuel, worldTime = now()) {
   const tank = tankOf(item, unitOf(fuel));
-  const tokens = actor.getActiveTokens?.(false, true) ?? [];
-  const lit = tokens.some((doc) => companionList(doc).some((r) => r.fuel?.itemId === item.id));
-  return Math.max(0, lit ? remaining(tank, now()) : tank.left);
+  return Math.max(0, burningAs(item) ? remaining(tank, worldTime) : tank.left);
+}
+
+/**
+ * How much of its current unit a light item has left, for display. For a stack of torches, the one in
+ * use. Null when it burns nothing or fuel is ignored.
+ *
+ * @param {Item} item
+ * @param {number} [worldTime]
+ * @returns {{left: number, unit: number, lit: boolean, fills: boolean, fuel: string, notable: boolean}|null}
+ *   `fills`: filled from `fuel`, rather than its own. `notable`: worth showing; a fresh torch is not
+ */
+export function fuelOf(item, worldTime = now()) {
+  if (consumptionMode() === "ignore") return null;
+  const fuel = resolve(item)?.fuel;
+  const unit = unitOf(fuel);
+  if (!fuel?.item || !(unit > 0)) return null;
+
+  const record = burningAs(item);
+  const fills = fillsFrom(item, fuel);
+  const common = { unit, lit: !!record, fills, fuel: fuel.item };
+  if (fills) return { ...common, left: leftIn(item, fuel, worldTime), notable: true };
+
+  const burnt = (carriedOn(item) + (record ? Math.max(0, worldTime - (record.litAt ?? worldTime)) : 0)) % unit;
+  return { ...common, left: unit - burnt, notable: !!record || burnt > 0 };
+}
+
+/** Set what {@link fuelOf} reports as `left`, lit or not. */
+export function setFuelLeft(item, seconds, options = {}) {
+  const fuel = resolve(item)?.fuel;
+  const unit = unitOf(fuel);
+  if (!(unit > 0)) return null;
+  const record = burningAs(item);
+  if (fillsFrom(item, fuel)) {
+    return writeTank(item, Math.min(seconds, unit), record ? now() : null, options);
+  }
+  // An item that is its own fuel always has some left: with none it would be the next one in the stack.
+  const left = Math.clamp(Math.round(seconds), 1, unit);
+  // While lit, counted back from now, so that exactly the units already taken stay paid for.
+  const before = record
+    ? (record.fuel.consumed ?? 0) * unit - Math.max(0, now() - (record.litAt ?? now()))
+    : 0;
+  return item.update({ [`flags.${MODULE_ID}.${BURN_FLAG}.carried`]: before + unit - left }, options);
 }
 
 /**

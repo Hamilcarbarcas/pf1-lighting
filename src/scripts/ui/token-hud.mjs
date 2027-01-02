@@ -13,7 +13,7 @@ import { t } from "../i18n.mjs";
 import { CUSTOM, presetChoices } from "../model/presets.mjs";
 import * as companion from "../model/companion.mjs";
 import * as lightItems from "../model/light-items.mjs";
-import { duration } from "./duration.mjs";
+import { fuelText } from "./duration.mjs";
 
 /** De-dup marker. Per-feature, never a shared class. */
 const MARKER = "pf1-lighting-hud";
@@ -27,6 +27,30 @@ export const HUD_ID = "hud";
 
 /** Is this token carrying a HUD-lit light right now? */
 const litBy = (doc) => companion.list(doc).find((record) => record.id === HUD_ID) ?? null;
+
+/**
+ * Light a carried item on a token, in place of whatever its light button had lit. Shared with the
+ * inventory's flame (`ui/inventory-light`).
+ *
+ * @returns {Promise<string|null>} The record's id, or null if nothing was lit
+ */
+export function lightFrom(doc, item) {
+  const entry = lightItems.resolve(item);
+  if (!entry) return null;
+  return companion.apply(doc, {
+    id: HUD_ID,
+    preset: entry.preset,
+    label: entry.name,
+    // Descriptor overrides of the preset (`model/descriptor`); empty for a table entry.
+    light: entry.light,
+    config: entry.config,
+    // The burn clock finds the item by id, so a rename keeps the part-burnt remainder
+    // (`model/light-items.bankFuel`).
+    fuel: entry.fuel ? { ...entry.fuel, consumed: 0, itemId: item.id } : undefined,
+    // Lets the light move with its item (§12.8.1).
+    item: item.id,
+  });
+}
 
 /* -------------------------------------------- */
 /*  Markup                                      */
@@ -50,12 +74,18 @@ function button(lit) {
 function carriedRows(actor, current) {
   return lightItems
     .carriedBy(actor)
-    .map(({ item, entry, supply, left, exhausted }) => {
-      const count = Number.isFinite(supply) ? ` (${supply}${left > 0 ? ` + ${duration(left)}` : ""})` : "";
+    .map(({ item, entry, supply, exhausted }) => {
+      const count = Number.isFinite(supply) ? ` (${supply})` : "";
+      // A bar rather than the time, which would widen the list. A fresh torch has none.
+      const fuel = lightItems.fuelOf(item);
+      const bar = fuel?.notable
+        ? `<span class="${MARKER}-fuel"><span style="width:${Math.round((100 * fuel.left) / fuel.unit)}%"></span></span>`
+        : "";
+      const tip = fuel?.notable ? ` data-tooltip="${esc(fuelText(fuel))}"` : "";
       return `
     <a class="${MARKER}-choice${item.id === current ? " active" : ""}${exhausted ? " disabled" : ""}"
-       ${exhausted ? "" : `data-action="pf1LightingPick" data-item="${esc(item.id)}"`}>
-      <img class="${MARKER}-icon" src="${esc(item.img)}"><span>${esc(entry.name)}${esc(count)}</span>
+       ${exhausted ? "" : `data-action="pf1LightingPick" data-item="${esc(item.id)}"`}${tip}>
+      <span class="${MARKER}-pic"><img class="${MARKER}-icon" src="${esc(item.img)}">${bar}</span><span>${esc(entry.name)}${esc(count)}</span>
     </a>`;
     })
     .join("");
@@ -202,21 +232,8 @@ function inject(hud, html) {
     const itemId = event.target?.closest("[data-item]")?.dataset?.item;
     if (itemId) {
       const item = doc.actor?.items?.get(itemId);
-      const entry = item ? lightItems.resolve(item) : null;
-      if (!entry) return;
-      const applied = await companion.apply(doc, {
-        id: HUD_ID,
-        preset: entry.preset,
-        label: entry.name,
-        // Descriptor overrides of the preset (`model/descriptor`); empty for a table entry.
-        light: entry.light,
-        config: entry.config,
-        // The burn clock finds the item by id, so a rename keeps the part-burnt remainder
-        // (`model/light-items.bankFuel`).
-        fuel: entry.fuel ? { ...entry.fuel, consumed: 0, itemId: item.id } : undefined,
-        // Lets the light move with its item (§12.8.1).
-        item: item.id,
-      });
+      if (!item || !lightItems.resolve(item)) return;
+      const applied = await lightFrom(doc, item);
       buttonEl?.classList.toggle("active", !!applied);
       return;
     }

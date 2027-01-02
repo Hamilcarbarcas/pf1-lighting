@@ -19,6 +19,8 @@ import { t } from "../i18n.mjs";
 import { CUSTOM, presetChoices, table as presetTable } from "../model/presets.mjs";
 import * as descriptor from "../model/descriptor.mjs";
 import { table as lightItemTable } from "../model/light-items.mjs";
+import * as lightItems from "../model/light-items.mjs";
+import { clock } from "./duration.mjs";
 import { PresetLightConfig } from "./preset-light-config.mjs";
 
 /** De-dup marker. Per-feature, never a shared class. */
@@ -96,6 +98,28 @@ function section(item, { trigger, stored, editable }) {
     </div>`
     : "";
 
+  // Outside the rows that hide while the item's own light is off: a table lantern holds fuel too.
+  const fuel = lit ? lightItems.fuelOf(item) : null;
+  const inFuel = (key, value) =>
+    `<input type="number" data-fuel-left="${key}" value="${value}" min="0" step="1"
+            data-tooltip="${esc(t({ h: "Emits.FuelHours", m: "Emits.FuelMinutes", s: "Emits.FuelSeconds" }[key]))}">`;
+  const leftRow = !fuel
+    ? ""
+    : `
+    <div class="form-group">
+      <label>${esc(t("Emits.FuelLeft"))}</label>
+      <div class="form-fields ${MARKER}-left">
+        ${
+          editable && game.user.isGM
+            ? `${inFuel("h", Math.floor(fuel.left / 3600))}<span>${esc(t("Emits.FuelH"))}</span>
+               ${inFuel("m", Math.floor((fuel.left % 3600) / 60))}<span>${esc(t("Emits.FuelM"))}</span>
+               ${inFuel("s", Math.floor(fuel.left % 60))}<span>${esc(t("Emits.FuelS"))}</span>`
+            : `<span>${esc(fuel.left > 0 ? clock(fuel.left, Infinity) : t("Fuel.EmptyTag"))}</span>`
+        }
+        <span class="${MARKER}-of">${esc(t("Emits.FuelOf", { time: clock(fuel.unit) }))}</span>
+      </div>
+    </div>`;
+
   // Header is the disclosure control, with the token HUD's bulb icon. `p.notes` is PF1's own hint
   // class, to match the sheet.
   return `
@@ -129,6 +153,7 @@ function section(item, { trigger, stored, editable }) {
       <p class="notes ${MARKER}-unset"${unset ? "" : ' style="display:none"'}>${esc(t("Emits.CustomUnset"))}</p>
     </div>
     ${fuelRow}
+    ${leftRow}
   </div>
 </div>`;
 }
@@ -239,6 +264,13 @@ function activate(app, container, { editable }) {
     item
       .update({ [path]: next }, { render: false })
       .catch((error) => console.error(`${MODULE_ID} | item light save failed`, error));
+  });
+
+  container.addEventListener("change", (event) => {
+    if (!editable || !event.target.closest("[data-fuel-left]")) return;
+    const read = (key) => Math.max(0, Number(container.querySelector(`[data-fuel-left="${key}"]`)?.value) || 0);
+    Promise.resolve(lightItems.setFuelLeft(item, read("h") * 3600 + read("m") * 60 + read("s"), { render: false }))
+      .catch((error) => console.error(`${MODULE_ID} | saving a light's fuel failed`, error));
   });
 
   container.querySelector(`.${MARKER}-edit`)?.addEventListener("click", (event) => {

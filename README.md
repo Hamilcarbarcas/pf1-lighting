@@ -21,6 +21,7 @@ A complete overhaul of Foundry's lighting system to match Pathfinder 1e's rules 
   - [Light effects](#light-effects)
     - [Quick Light Settings](#quick-light-settings)
       - [Tile lights](#tile-lights)
+    - [Inventory](#inventory)
     - [Light badges](#light-badges)
     - [Fuel](#fuel)
     - [Light on an item](#light-on-an-item)
@@ -265,8 +266,9 @@ Adds a **light bulb** button to the HUD of tokens.
 - **Right-click** opens the selector whether or not something is already lit, allowing you to hot-swap
 between lighting effects.
 
-The selector lists **light sources on that actor** with the fuel remaining beside each: units carried, plus 
-the time left in a part-full lantern. A source with no fuel in it or carried for it is shown but grayed out.
+The selector lists **light sources on that actor** with the units of fuel carried beside each. A bar under the 
+icon shows what is left in a lantern or a partly burned torch; hover the row for the time. A source with no fuel 
+in it or carried for it is shown but grayed out.
 
 While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is grayed out; everything in the list is lightable.
 
@@ -285,6 +287,19 @@ the same goes for a hidden token's light effects. An invisible token still gives
 
 Tile configuration menus now have light settings on them as well for full light settings. Lights configured
 there add an italic **As configured** row at the top of the quick light button's list.
+
+### Inventory
+
+Each light source on a character's **Inventory** tab has a **flame** at the end of its name: orange while lit,
+gray while not. Click it to light the item or put it out. It uses the same light as the token's light bulb
+button, so lighting one item replaces another, and the character needs a token on the current scene.
+
+An item that is lit, a partly burned torch, and any lantern also show the fuel left, such as `35m 14s`. For a
+stack this is the one in use. Anyone who can see the inventory sees both, but only owners can use the flame. An
+unidentified item shows them to the GM only.
+
+A GM can change the fuel left in the item's **Light** section. While **Fuel use** is set to *ignore fuel*, no fuel is 
+shown.
 
 ### Light badges
 

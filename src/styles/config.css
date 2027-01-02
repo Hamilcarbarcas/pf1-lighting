@@ -321,6 +321,28 @@
   object-fit: contain;
 }
 
+/* What is left in a lantern or the torch in use, along the bottom of its icon. */
+#token-hud .pf1-lighting-hud-pic {
+  position: relative;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+
+#token-hud .pf1-lighting-hud-fuel {
+  position: absolute;
+  inset: auto 0 -4px 0;
+  height: 4px;
+  border: 1px solid #111;
+  background: #111;
+  overflow: hidden;
+}
+
+#token-hud .pf1-lighting-hud-fuel > span {
+  display: block;
+  height: 100%;
+  background: #ffb13d;
+}
+
 /* The GM's override row, above the carried list. Separated by a rule rather than by wording,
  * because it is a different kind of thing: everything below it is what this actor has, and this one
  * ignores that entirely. */
@@ -398,6 +420,24 @@
   flex: 0 0 5rem;
 }
 
+.app.sheet.item .pf1-lighting-emits .pf1-lighting-emits-left {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 4px;
+}
+
+.app.sheet.item .pf1-lighting-emits .pf1-lighting-emits-left > :is(input, span) {
+  flex: 0 0 auto;
+}
+
+.app.sheet.item .pf1-lighting-emits .pf1-lighting-emits-left > input {
+  width: 3.5rem;
+}
+
+.app.sheet.item .pf1-lighting-emits .pf1-lighting-emits-of {
+  opacity: 0.7;
+}
+
 /* The custom-light button sits beside the preset select at its own width. */
 .app.sheet.item .pf1-lighting-emits .pf1-lighting-emits-edit {
   flex: 0 0 auto;
@@ -415,6 +455,51 @@
  * ever becomes worth solving, the next thing to try is absolute positioning inside the input's
  * padding box, and the fallback is `display: none` — the list still opens on typing, losing only
  * the click-to-see-all affordance. */
+
+/* -------------------------------------------- */
+/*  Light items on the Inventory tab            */
+/* -------------------------------------------- */
+
+/* The name cell clips, so a long name gives way instead of pushing the flame out of sight. */
+.pf1.sheet.actor .tab.inventory .item-name:has(> .pf1-lighting-inv-flame) > h4 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > .pf1-lighting-inv-flame {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 4px;
+  color: #8a8a8a;
+  text-shadow: none;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > a.pf1-lighting-inv-flame:hover {
+  color: #5c5c5c;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > .pf1-lighting-inv-flame.lit {
+  color: #e8750a;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > .pf1-lighting-inv-tag {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid #999;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 5%);
+  font-size: var(--font-size-11, 11px);
+  line-height: 1.4;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > .pf1-lighting-inv-tag.lit {
+  border-color: #e8750a;
+}
+
+.pf1.sheet.actor .tab.inventory .item-name > .pf1-lighting-inv-tag.empty {
+  opacity: 0.6;
+}
 
 /* -------------------------------------------- */
 /*  The light-effect management window          */
