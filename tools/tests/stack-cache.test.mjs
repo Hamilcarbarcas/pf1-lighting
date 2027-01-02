@@ -8,6 +8,52 @@ import { at, geometryTests, scene, source } from "./lighting-scene.mjs";
 const test = geometryTests();
 const overlaps = () => compute().cells.filter(c => c.kind === "stack");
 
+test("moving Daylight clips each fresh overlap once when the shadow stays inside", () => {
+  const day = source("daylight", 90);
+  const dark = source("darkness", 8);
+  const torches = Array.from({ length: 8 }, (_, i) =>
+    source("torch", 30 * Math.cos(i * Math.PI / 4), {}, { y: 30 * Math.sin(i * Math.PI / 4) }));
+  scene([day, ...torches, dark]);
+  const first = compute();
+  const count = first.cells.filter(c => c.kind === "stack").length;
+  assert.ok(count > 80);
+  // A second cut on all 28 pairs and 16 individual bands/cores would
+  // raise the initial cost to 140 polygon operations and each move to 96.
+  assert.ok(first.stats.ops < 120);
+  for (const x of [94, 95, 90]) {
+    Object.assign(day, { x, shape: source("daylight", x).shape });
+    const { cells, stats } = compute();
+    assert.ok(stats.ops < 75);
+    assert.equal(stats.droppedHoles, 0);
+    assert.ok(at(cells, 0, 22.5).some(c => c.tier === TIER.BRIGHT));
+    assert.equal(evaluate({ x: 0, y: 22.5 }).tier, TIER.BRIGHT);
+    const again = compute();
+    assert.ok(again.stats.ops < 10);
+    for (const [i, c] of cells.entries()) {
+      if (c.kind === "stack") assert.equal(again.cells[i].polygon, c.polygon);
+    }
+  }
+  for (const x of [7, 6, 8]) {
+    Object.assign(dark, { x, shape: source("darkness", x).shape });
+    const { stats } = compute();
+    if (x !== 7) assert.ok(stats.ops < 60);
+  }
+});
+
+test("a cut tangent to Daylight has the same contour before and after the shadow moves", () => {
+  const dark = source("darkness");
+  const lights = Array.from({ length: 6 }, (_, i) =>
+    source("torch", Math.round(300 * Math.cos(i * Math.PI / 3)) / 10, {},
+      { y: Math.round(300 * Math.sin(i * Math.PI / 3)) / 10 }));
+  scene([...lights, source("daylight", 100), dark]);
+  const contours = () => overlaps().map(c => [c.polygon.points, ...(c.holes ?? []).map(h => h.points)]);
+  const initial = contours();
+  Object.assign(dark, { x: 4, shape: source("darkness", 4).shape });
+  assert.notDeepEqual(contours(), initial);
+  Object.assign(dark, { x: 0, shape: source("darkness").shape });
+  assert.deepEqual(contours(), initial);
+});
+
 test("moving a light only reuses overlap polygons of stationary contributors", () => {
   const moving = source("torch", -30);
   scene([moving, source("torch", 30), source("daylight", 90)]);

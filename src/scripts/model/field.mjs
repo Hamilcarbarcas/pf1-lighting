@@ -1064,7 +1064,49 @@ function interiorCuts(emitter, emission, paths) {
   const old = zones.cut;
   if (old?.holes.length === holes.length && holes.every((p, i) => sameRing(p, old.holes[i]))) return old;
   zones.cut = { raw: zones.paths, holes, boxes: holes.map(boundsOf), results: new WeakMap() };
+  // A new band has no reusable overlaps yet. If just the hole moves next,
+  // keep the raw intersections and subtract the changing hole separately.
+  if (!old && holes.length === 1) zones.cut.clear = clearAround(zones.paths, zones.cut.boxes[0]);
   return zones.cut;
+}
+
+// Keep a box around a single hole that no original band edge enters.
+// Leave two integer units for rounding at the two clipping boundaries.
+function clearAround(rings, hole) {
+  const room = { minX: -Infinity, maxX: Infinity, minY: -Infinity, maxY: Infinity };
+  for (const ring of rings) {
+    let a = ring[ring.length - 1];
+    for (const b of ring) {
+      const left = hole.minX - Math.max(a.X, b.X);
+      const right = Math.min(a.X, b.X) - hole.maxX;
+      const top = hole.minY - Math.max(a.Y, b.Y);
+      const bottom = Math.min(a.Y, b.Y) - hole.maxY;
+      const side = Math.max(left, right, top, bottom);
+      if (side <= 2) return null;
+      const gap = side - 2;
+      if (left === side) room.minX = Math.max(room.minX, hole.minX - gap);
+      else if (right === side) room.maxX = Math.min(room.maxX, hole.maxX + gap);
+      else if (top === side) room.minY = Math.max(room.minY, hole.minY - gap);
+      else room.maxY = Math.min(room.maxY, hole.maxY + gap);
+      a = b;
+    }
+  }
+  return room;
+}
+
+// If one edge meets both boundaries, clipping twice can round differently.
+function separateEdges(paths, hole, room) {
+  for (const path of paths) {
+    let a = path[path.length - 1];
+    for (const b of path) {
+      const minX = Math.min(a.X, b.X), maxX = Math.max(a.X, b.X);
+      const minY = Math.min(a.Y, b.Y), maxY = Math.max(a.Y, b.Y);
+      if (maxX >= hole.minX && minX <= hole.maxX && maxY >= hole.minY && minY <= hole.maxY &&
+          (minX < room.minX || maxX > room.maxX || minY < room.minY || maxY > room.maxY)) return false;
+      a = b;
+    }
+  }
+  return true;
 }
 
 // Skip runs wholly above or below the overlap. Keep both endpoints
@@ -1088,7 +1130,8 @@ function trimToScanlines(paths, { minY, maxY }) {
 
 function stackIntersection(paths, band) {
   if (!band.cut) return pairIntersection(paths, band.paths, band.clipped);
-  const { raw, holes, boxes, results } = band.cut;
+  const { raw, holes, boxes, results, clear } = band.cut;
+  if (clear && separateEdges(paths, boxes[0], clear)) return pairIntersection(paths, band.paths, true);
   const inside = pairIntersection(paths, raw);
   if (!inside.length) return inside;
   let result = results.get(inside);
