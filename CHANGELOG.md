@@ -9,9 +9,14 @@
 
 ## [Unreleased]
 
+### Changed
+- Lanterns and lamps use up a flask of oil when lit instead of when it burns out, and keep what is left inside them. A part-full one can be lit with no oil in the pack, and keeps burning when handed to someone else.
+- The token HUD's light list shows the time left in a part-full lantern.
+
 ### Fixed
 - Daylight restores the prevailing light when no other light spell penetrates magical darkness.
 - Overlapping darkness spells use the highest spell level to block light and the darkest individual reduction to determine brightness.
+- Swapping lights, clearing one from the Light Effects window, or deleting its token no longer loses track of partly used fuel.
 
 ## [0.3.2] - 2026-12-31
 

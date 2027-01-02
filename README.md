@@ -265,8 +265,8 @@ Adds a **light bulb** button to the HUD of tokens.
 - **Right-click** opens the selector whether or not something is already lit, allowing you to hot-swap
 between lighting effects.
 
-The selector lists **light sources on that actor** with the fuel remaining beside each. A source you 
-have no fuel for is shown but grayed out.
+The selector lists **light sources on that actor** with the fuel remaining beside each: units carried, plus 
+the time left in a part-full lantern. A source with no fuel in it or carried for it is shown but grayed out.
 
 While **Fuel use** is set to *ignore fuel* (default on), no counts are shown and nothing is grayed out; everything in the list is lightable.
 
@@ -296,8 +296,13 @@ The badge can be disabled with **Show light badge on tokens** in the module sett
 
 ### Fuel
 
-A light burns its fuel in game time. Partial use is tracked on fuel items (which may be the light
-item itself, such as with torches).
+A light burns its fuel in game time.
+
+- **Lanterns and lamps** use up a flask of oil when lit, and burn what is inside them. What is left stays
+in the lantern when it is put out or handed to someone else. When it runs empty it refills from the bearer's 
+pack, or goes out if there is nothing to fill it with.
+- **Torches, candles and sunrods** are their own fuel, and are used up when they burn out. Partial use is
+remembered on the item.
 
 Fuel costs can be configured in the mod settings:
 

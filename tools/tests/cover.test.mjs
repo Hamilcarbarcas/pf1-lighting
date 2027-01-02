@@ -289,3 +289,160 @@ test("an inventory transfer waits for a pending cover write on the former bearer
   assert.equal(record(receiver, "hud").covered, true);
   assert.equal(companion.sync().built, 0);
 });
+
+// ---- Lanterns: the flask is paid for when it is poured in ----
+
+const HOUR = 3600;
+function lantern(doc, id, flasks = null, burn = null) {
+  const flags = burn ? { burn } : {};
+  const item = {
+    id, actor: doc.actor, name: "Lantern, hooded", system: { quantity: 1 }, flags,
+    getFlag: (scope, key) => flags[key],
+    async update(change) {
+      for (const [path, value] of Object.entries(change)) {
+        const key = path.split(".").at(-1);
+        flags.burn ??= {};
+        if (value === _del) delete flags.burn[key];
+        else flags.burn[key] = value;
+      }
+    },
+  };
+  doc.actor.items.push(item);
+  if (flasks !== null) {
+    const oil = torch(doc, id + "oil");
+    oil.name = "Oil (flask)";
+    oil.system.quantity = flasks;
+    item.oil = oil;
+  }
+  return item;
+}
+const light = (doc, item, more = {}) => companion.apply(doc, { id: "hud", item: item.id, preset: "lanternHooded",
+  fuel: { itemId: item.id, item: "Oil (flask)", hours: 6, consumed: 0 }, ...more });
+const at = (hours) => (game.time.worldTime = 100 + hours * HOUR);
+
+test("lighting a lantern takes a flask at once, and dousing keeps what is left of it", async () => {
+  const { doc } = setup("consume");
+  const item = lantern(doc, "l", 1);
+  await light(doc, item);
+  assert.equal(item.oil.system.quantity, 0);
+  assert.equal(record(doc, "hud").fuel.consumed, 1);
+  at(2);
+  await fuel.burn();
+  assert.equal(companion.list(doc).length, 1, "the last flask burns to its end");
+  await fuel.douse(doc, record(doc, "hud"));
+  assert.deepEqual(item.flags.burn, { left: 4 * HOUR });
+  at(50);
+  await light(doc, item);
+  at(53);
+  assert.equal((await fuel.burn()).extinguished, 0);
+  at(54);
+  assert.equal((await fuel.burn()).extinguished, 1);
+  assert.deepEqual(item.flags.burn, { left: 0 });
+  assert.equal(companion.list(doc).length, 0);
+});
+
+test("a lantern refills from the pack, once per flask however often time is announced", async () => {
+  const { doc } = setup("consume");
+  const item = lantern(doc, "l", 4);
+  await light(doc, item);
+  at(13);
+  await Promise.all([fuel.burn(), fuel.burn()]);
+  assert.equal(item.oil.system.quantity, 1);
+  assert.equal(record(doc, "hud").fuel.consumed, 3);
+  assert.deepEqual(item.flags.burn, { left: 5 * HOUR, at: game.time.worldTime });
+});
+
+test("an empty lantern with no oil does not light, and leaves what was lit alone", async () => {
+  const { doc } = setup("consume");
+  globalThis.ui = { notifications: { warn() {} } };
+  const quiet = console.error;
+  console.error = () => {};
+  const a = lantern(doc, "a", 1), b = lantern(doc, "b");
+  await light(doc, a);
+  assert.equal(await light(doc, b), null);
+  console.error = quiet;
+  assert.equal(record(doc, "hud").item, "a");
+});
+
+test("swapping lights, clearing one and losing its token all keep a lantern's oil", async () => {
+  const ways = {
+    swap: (doc) => companion.apply(doc, { id: "hud", preset: "torch" }),
+    relight: (doc, item) => light(doc, item),
+    clear: (doc) => companion.clear(doc, "hud"),
+    token: async (doc) => { fuel.registerHooks(); doc.actorLink = true; hooks.deleteToken(doc); await tick(); },
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    const { doc } = setup("consume");
+    const item = lantern(doc, "l", 1);
+    await light(doc, item);
+    at(1);
+    await way(doc, item);
+    assert.equal(item.flags.burn.left, 5 * HOUR, name);
+    assert.equal(item.oil.system.quantity, 0, name);
+  }
+});
+
+test("a lit lantern handed over burns what is in it, without oil from its new bearer", async () => {
+  for (const merged of [false, true]) {
+    const { doc, token } = setup("consume");
+    const receiver = token("receiver");
+    const item = lantern(doc, "a", 3);
+    await light(doc, item);
+    at(2);
+    doc.actor.items.shift();
+    hooks.deleteItem(item);
+    await tick();
+    // A new item brings its flags; one merged into a stack finds that stack's.
+    const arrived = lantern(receiver, "b", null, merged ? null : { ...item.flags.burn });
+    hooks.createItem(arrived);
+    await tick();
+    assert.equal(record(receiver, "hud")?.fuel.itemId, "b");
+    at(5);
+    assert.equal((await fuel.burn()).extinguished, 0);
+    at(6);
+    assert.equal((await fuel.burn()).extinguished, 1);
+    assert.equal(item.oil.system.quantity, 2);
+  }
+});
+
+test("a lantern handed to someone already holding a light goes out with its oil", async () => {
+  const { doc, token } = setup("consume");
+  const receiver = token("receiver");
+  await companion.apply(receiver, { id: "hud", preset: "torch" });
+  const item = lantern(doc, "a", 1);
+  await light(doc, item);
+  at(2);
+  doc.actor.items.shift();
+  hooks.deleteItem(item);
+  await tick();
+  const arrived = lantern(receiver, "b", null, { ...item.flags.burn });
+  hooks.createItem(arrived);
+  await tick();
+  assert.deepEqual(arrived.flags.burn, { left: 4 * HOUR });
+  assert.equal(record(receiver, "hud").preset, "torch");
+});
+
+test("ignoring fuel touches no flask, and switching it on bills only from then", async () => {
+  const { doc } = setup("ignore");
+  const item = lantern(doc, "l", 2);
+  await light(doc, item);
+  at(30);
+  await fuel.burn();
+  assert.equal(item.oil.system.quantity, 2);
+  assert.equal(item.flags.burn, undefined);
+  game.settings.get = () => "consume";
+  await fuel.burn();
+  assert.equal(item.oil.system.quantity, 1);
+  at(35);
+  await fuel.burn();
+  assert.equal(item.oil.system.quantity, 1);
+});
+
+test("announce only reports each flask and never puts the light out", async () => {
+  const { doc } = setup("announce");
+  const item = lantern(doc, "l", 0);
+  await light(doc, item);
+  at(6);
+  assert.deepEqual(await fuel.burn(), { charged: 1, extinguished: 0 });
+  assert.equal(record(doc, "hud").fuel.consumed, 2);
+});

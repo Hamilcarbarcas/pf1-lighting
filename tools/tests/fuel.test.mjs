@@ -4,7 +4,7 @@ import { beforeEach, test } from "node:test";
 import { addActor, openWorld, setting } from "../../../../tools/test-kit/world.mjs";
 
 await openWorld("pf1-lighting");
-const { carriedBy, owedBy, resolve } = await import("../../src/scripts/model/light-items.mjs");
+const { carriedBy, fillOf, owedBy, resolve } = await import("../../src/scripts/model/light-items.mjs");
 const { BUILT_IN_ITEMS } = await import("../../src/scripts/model/light-items.mjs");
 const { BUILT_IN } = await import("../../src/scripts/model/presets.mjs");
 
@@ -57,11 +57,29 @@ test("ignoring fuel, everything can be lit", () => {
   assert.deepEqual(carriedBy(carry(item("Lantern, hooded"))).map((r) => [r.supply, r.exhausted]), [[Infinity, false]]);
 });
 
-test("a lantern owes a flask for each 6 hours burned", () => {
-  const actor = carry(item("Lantern, hooded"), item("Oil (flask)", 5));
-  const owed = (time, consumed = 0) => owedBy(lit(6, "Oil (flask)", { consumed }), actor.items.contents[0], actor, time * HOUR).owed;
-  assert.deepEqual([owed(5.9), owed(6), owed(13), owed(13, 1)], [0, 1, 2, 1]);
-  assert.equal(owed(-4), 0, "turning the clock back costs nothing");
+test("a lantern takes a flask when lit, and another each time it runs empty", () => {
+  const fill = (left, held, hours) => {
+    const r = fillOf({ left: left * HOUR, at: 0 }, 6 * HOUR, held, hours * HOUR);
+    return [r.owed, r.dry];
+  };
+  assert.deepEqual(fill(0, 1, 0), [1, false], "lit empty");
+  assert.deepEqual(fill(0, 0, 0), [1, true], "lit empty with no oil");
+  assert.deepEqual(fill(6, 0, 5.9), [0, false], "burning on its last flask");
+  assert.deepEqual(fill(6, 1, 6), [1, false]);
+  assert.deepEqual(fill(6, 0, 6), [1, true]);
+  assert.deepEqual(fill(6, 5, 13), [2, false], "a long rest");
+  assert.deepEqual(fill(3, 0, -4), [0, false], "turning the clock back costs nothing");
+});
+
+test("a lantern with something in it can be lit with no oil left", () => {
+  const half = (burn) => carriedBy(carry(item("Lantern, hooded", 1, undefined, { flags: { [ID]: { burn } } }))).map((r) => [r.left, r.exhausted])[0];
+  assert.deepEqual(half({ left: 2 * HOUR }), [2 * HOUR, false]);
+  assert.deepEqual(half({ carried: 4 * HOUR }), [2 * HOUR, false], "doused before flasks were paid for up front");
+  assert.deepEqual(half({ left: 0 }), [0, true]);
+  // Left over from a light that is gone: the world clock has not been burning it.
+  game.time.worldTime = 99 * HOUR;
+  assert.deepEqual(half({ left: 2 * HOUR, at: 0 }), [2 * HOUR, false]);
+  game.time.worldTime = 0;
 });
 
 test("time burned before counts toward the next one", () => {

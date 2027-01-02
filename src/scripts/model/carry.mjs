@@ -4,7 +4,7 @@
  * When the item a token's HUD light burns as leaves its actor entirely (dropped, looted, given
  * away), the light comes off that token. If an item of the same name then arrives on another actor
  * within {@link WINDOW_MS}, the light goes back on there, keeping `litAt` and `fuel.consumed`, so
- * the burn clock carries on as if nothing happened. Item Piles is the usual mover, but nothing here
+ * the burn clock carries on as if nothing happened. What is in a lantern goes with it, lit or not. Item Piles is the usual mover, but nothing here
  * depends on it: a drop onto the map arrives as a new pile token whose items are created a moment
  * later, which is why this keys on the item's arrival rather than on Item Piles' own hooks.
  *
@@ -14,12 +14,13 @@
  */
 
 import * as companion from "./companion.mjs";
+import { setTank, tankLeft } from "./light-items.mjs";
 import { HUD_ID } from "../ui/token-hud.mjs";
 
 /** How long a doused light waits for its item to turn up elsewhere. */
 const WINDOW_MS = 5000;
 
-/** name → { transfer, sourceActorUuid, at }. The arrival may precede the queued removal. */
+/** name → { transfer, left, sourceActorUuid, at }. The arrival may precede the queued removal. */
 const pending = new Map();
 
 const isActiveGM = () => !!game.users?.activeGM?.isSelf;
@@ -52,7 +53,8 @@ async function onDeleteItem(item) {
   const found = litBy(item.actor, item.id);
   if (!found) return;
   const transfer = companion.takeItem(found.anchor, found.record);
-  pending.set(item.name, { transfer, sourceActorUuid: item.actor.uuid, at: Date.now() });
+  const left = tankLeft(item, found.record);
+  pending.set(item.name, { transfer, left, sourceActorUuid: item.actor.uuid, at: Date.now() });
   await transfer;
 }
 
@@ -68,17 +70,21 @@ async function onArrive(item) {
 
   // A token to hang it on, and none already carrying a HUD light.
   const anchor = companion.anchorsOf(item.actor)[0];
-  if (!anchor || companion.list(anchor).some((r) => r.id === HUD_ID)) return;
   pending.delete(item.name);
+  const free = anchor && !companion.list(anchor).some((r) => r.id === HUD_ID);
 
   const record = await entry.transfer;
-  if (!record) return;
-  await companion.receiveItem(anchor, {
+  // Before the light: a lantern with oil in it needs none from its new bearer.
+  const fill = (lit) => (entry.left === null ? null : setTank(item, entry.left, lit));
+  await fill(!!(free && record));
+  if (!free || !record) return;
+  const lit = await companion.receiveItem(anchor, {
     ...record,
     docId: foundry.utils.randomID(),
     fuel: record.fuel ? { ...record.fuel, itemId: item.id } : undefined,
     item: item.id,
   });
+  if (!lit) await fill(false);
 }
 
 export function registerHooks() {

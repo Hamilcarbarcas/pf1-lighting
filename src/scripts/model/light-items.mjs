@@ -7,16 +7,17 @@
  * The table, keyed by item name, is the default; an item's own descriptor
  * (`flags["pf1-lighting"].emits`, `model/descriptor`) wins.
  *
- * The fuel clock derives within a burn and persists only between burns:
+ * Two fuel clocks, both remembered on the light item under {@link BURN_FLAG}:
  *
- * | Where | What | Lives |
+ * | Light | Flags | A unit is taken |
  * | --- | --- | --- |
- * | the effect record | `litAt`, `fuel.consumed` | this burn |
- * | the light item's flags | `burn.carried`, seconds into the current unit | across burns |
+ * | burns another item (lantern) | `left`, seconds in it; `at`, world time `left` was true, while lit | when poured in |
+ * | burns itself (torch) | `carried`, seconds into the current unit | when burnt out |
  *
- * While lit, `total = carried + (worldTime - litAt)` and `due = floor(total / unitSeconds)`. The
- * remainder is written back only on extinguish, so partial use survives a douse and repeated
- * `updateWorldTime` events cannot double-count.
+ * A torch cannot be paid for up front: the last one would be gone from the sheet while it burned.
+ *
+ * Both derive while lit and write only on a fill or on going out, so partial use survives a douse
+ * and repeated `updateWorldTime` events cannot double-count.
  */
 
 import { MODULE_ID } from "../constants.mjs";
@@ -125,10 +126,11 @@ export function resolve(item) {
 
 /**
  * Every light source an actor is carrying, with its supply. `quantity > 0` gates the item, not its
- * fuel: a dry lantern is offered, exhausted. In *ignore* mode supply is infinite.
+ * fuel: a dry lantern is offered, exhausted. `left` is the seconds still in a lantern, which can be lit
+ * with no supply. In *ignore* mode supply is infinite.
  *
  * @param {Actor} actor
- * @returns {{item: Item, entry: object, supply: number, exhausted: boolean}[]}
+ * @returns {{item: Item, entry: object, supply: number, left: number, exhausted: boolean}[]}
  */
 export function carriedBy(actor) {
   const out = [];
@@ -138,7 +140,8 @@ export function carriedBy(actor) {
     const entry = resolve(item);
     if (!entry) continue;
     const supply = entry.fuel && !ignoring ? supplyOf(actor, entry.fuel.item) : Infinity;
-    out.push({ item, entry, supply, exhausted: supply <= 0 });
+    const left = entry.fuel && !ignoring && fillsFrom(item, entry.fuel) ? leftIn(actor, item, entry.fuel) : 0;
+    out.push({ item, entry, supply, left, exhausted: supply <= 0 && left <= 0 });
   }
   return out;
 }
@@ -157,11 +160,72 @@ function supplyOf(actor, name) {
 /*  The burn clock                              */
 /* -------------------------------------------- */
 
+const now = () => game.time?.worldTime ?? 0;
+const sameName = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+const unitOf = (fuel) => (fuel?.hours ?? 0) * HOUR;
+
+/** Is this light filled from another item, rather than being its own fuel? */
+function fillsFrom(item, fuel) {
+  if (!item || !fuel?.item) return false;
+  return !sameName(item.name, fuel.item) && !sameName(resolve(item)?.name, fuel.item);
+}
+
+/**
+ * What a lantern holds: `left` seconds, as of `at` while it burns. One doused before fuel was paid
+ * for up front has only `carried`, and keeps the rest of that unit.
+ */
+function tankOf(item, unit) {
+  const burn = item?.getFlag?.(MODULE_ID, BURN_FLAG) ?? {};
+  const carried = Number(burn.carried) || 0;
+  const left = Number.isFinite(burn.left) ? burn.left : carried > 0 ? unit - (carried % unit) : 0;
+  return { left, at: Number.isFinite(burn.at) ? burn.at : null };
+}
+
+/** `at` null: not burning. */
+function writeTank(item, left, at = null) {
+  const path = `flags.${MODULE_ID}.${BURN_FLAG}`;
+  const burn = item.getFlag(MODULE_ID, BURN_FLAG) ?? {};
+  const changes = { [`${path}.left`]: Math.max(0, Math.round(left)) };
+  if (at !== null) changes[`${path}.at`] = at;
+  else if (burn.at !== undefined) changes[`${path}.at`] = _del;
+  if (burn.carried !== undefined) changes[`${path}.carried`] = _del;
+  return item.update(changes);
+}
+
+/** Time running backwards un-burns nothing. */
+const remaining = ({ left, at }, worldTime) => left - (at === null ? 0 : Math.max(0, worldTime - at));
+
+/** Seconds in a lantern now. `at` counts only while a light really burns as it: a stale one may remain. */
+function leftIn(actor, item, fuel) {
+  const tank = tankOf(item, unitOf(fuel));
+  const tokens = actor.getActiveTokens?.(false, true) ?? [];
+  const lit = tokens.some((doc) => companionList(doc).some((r) => r.fuel?.itemId === item.id));
+  return Math.max(0, lit ? remaining(tank, now()) : tank.left);
+}
+
+/**
+ * What a lantern has to take to be burning at `worldTime`. Pure. Empty to the second counts as empty,
+ * so lighting a dry one owes its first unit.
+ *
+ * @param {{left: number, at: number|null}} tank
+ * @param {number} unit - Seconds in one unit
+ * @param {number} held - Units the bearer has
+ * @param {number} worldTime
+ * @returns {{owed: number, affordable: number, rest: number, dry: boolean}} `rest` is the seconds
+ *   left before filling, negative when it should have been filled already
+ */
+export function fillOf(tank, unit, held, worldTime) {
+  const rest = remaining(tank, worldTime);
+  const owed = rest > 0 ? 0 : Math.floor(-rest / unit) + 1;
+  const affordable = Math.min(owed, held);
+  return { owed, affordable, rest, dry: owed > affordable };
+}
+
 /** Seconds already burnt into the current unit, remembered on the light item. */
 const carriedOn = (item) => Number(item?.getFlag?.(MODULE_ID, `${BURN_FLAG}.carried`)) || 0;
 
 /**
- * Work out what one lit effect owes. Pure, so the moment a light went out is arithmetic.
+ * Work out what a light that is its own fuel owes. Pure, so the moment it went out is arithmetic.
  *
  * @param {object} record - The effect record, carrying `litAt` and `fuel`
  * @param {Item|null} item - The **light** item, which remembers the part-burnt remainder
@@ -219,10 +283,96 @@ export async function burn(worldTime = game.time?.worldTime ?? 0) {
   return report;
 }
 
+/**
+ * Fill a lantern that needs it. `at` restarts at each fill, so nothing is billed twice.
+ *
+ * @param {boolean} [fresh] - Being lit now: any `at` is left over from a light that is gone
+ */
+async function chargeTank(actor, item, record, worldTime, fresh = false) {
+  const unit = unitOf(record.fuel);
+  const mode = consumptionMode();
+  const tank = tankOf(item, unit);
+  if (mode === "ignore") {
+    // Stop the clock, so switching fuel on later does not bill for the time it was off.
+    if (tank.at !== null) await writeTank(item, tank.left);
+    return null;
+  }
+  if (fresh) tank.at = null;
+
+  const { owed, affordable, rest, dry } = fillOf(tank, unit, supplyOf(actor, record.fuel.item), worldTime);
+  if (!owed) {
+    if (tank.at === null) await writeTank(item, tank.left, worldTime);
+    return null;
+  }
+
+  // *Announce only* takes nothing, so nothing runs out.
+  const free = mode === "announce";
+  const units = free ? owed : affordable;
+  const out = dry && !free;
+  if (!free) await spend(actor, record.fuel.item, units);
+  announce(actor, record, { affordable: units, dry }, mode);
+  await (out ? writeTank(item, 0) : writeTank(item, rest + units * unit, worldTime));
+  return { charged: units, dry: out, consumed: (record.fuel.consumed ?? 0) + units };
+}
+
+/**
+ * Start a light's fuel as it is lit, inside the writer queue.
+ *
+ * @returns {Promise<object>} The record to store
+ * @throws {Error} A lantern with nothing in it and nothing to fill it from
+ */
+export async function startFuel(actor, record, { fresh = true } = {}) {
+  const item = actor?.items?.get(record.fuel?.itemId);
+  if (!(unitOf(record.fuel) > 0) || !fillsFrom(item, record.fuel)) return record;
+  const bill = await chargeTank(actor, item, record, now(), fresh);
+  return bill ? { ...record, fuel: { ...record.fuel, consumed: bill.consumed } } : record;
+}
+
+/** Could this be lit now? Asked before anything is written. `old` is the light it replaces. */
+export function canStart(actor, record, old = null) {
+  const item = actor?.items?.get(record.fuel?.itemId);
+  const unit = unitOf(record.fuel);
+  if (!(unit > 0) || !fillsFrom(item, record.fuel) || !["both", "consume"].includes(consumptionMode())) return true;
+  const tank = tankOf(item, unit);
+  if (old?.fuel?.itemId !== item.id) tank.at = null;
+  // Clamped as `bankFuel` clamps it: a relight owes one unit at most.
+  const left = Math.max(0, remaining(tank, now()));
+  return !fillOf({ left, at: null }, unit, supplyOf(actor, record.fuel.item), now()).dry;
+}
+
+/**
+ * Remember on the item how far a light that is going out had burnt. Called by whatever removes the
+ * record (`model/companion`), so every way of putting a light out keeps its fuel.
+ */
+export async function bankFuel(actor, record, worldTime = now()) {
+  const item = actor?.items?.get(record?.fuel?.itemId);
+  const unit = unitOf(record?.fuel);
+  if (!item || !(unit > 0)) return;
+
+  if (fillsFrom(item, record.fuel)) {
+    const tank = tankOf(item, unit);
+    if (tank.at === null) return;
+    await writeTank(item, consumptionMode() === "ignore" ? tank.left : remaining(tank, worldTime));
+    return;
+  }
+  const total = carriedOn(item) + Math.max(0, worldTime - (record.litAt ?? worldTime));
+  await item.setFlag(MODULE_ID, `${BURN_FLAG}.carried`, total % unit);
+}
+
+/** Seconds in the lantern a light burns as, for one leaving its bearer; null when there is nothing to carry. */
+export function tankLeft(item, record) {
+  if (consumptionMode() === "ignore" || !(unitOf(record?.fuel) > 0) || !fillsFrom(item, record.fuel)) return null;
+  return Math.max(0, remaining(tankOf(item, unitOf(record.fuel)), now()));
+}
+
+/** Put that much into the lantern that arrived, burning or not. */
+export const setTank = (item, left, lit) => writeTank(item, left, lit ? now() : null);
+
 /** Called inside the same writer queue as cover and removal, using the current record. */
 export async function chargeFuel(actor, record, worldTime) {
   if (!actor || !record.fuel?.item) return null;
   const item = actor.items.get(record.fuel.itemId);
+  if (fillsFrom(item, record.fuel)) return chargeTank(actor, item, record, worldTime);
   const result = owedBy(record, item, actor, worldTime);
   if (!result.owed) return null;
   const mode = consumptionMode();
@@ -247,7 +397,12 @@ export function setRecordReader(fn) {
 /** Recheck fuel before restoring a dormant light, even if billing is still pending. */
 export function exhausted(record, actor) {
   if (!record.fuel?.item || !actor || !["both", "consume"].includes(consumptionMode())) return false;
-  return owedBy(record, actor.items.get(record.fuel.itemId), actor, game.time?.worldTime ?? 0).dry;
+  const item = actor.items.get(record.fuel.itemId);
+  const unit = unitOf(record.fuel);
+  if (unit > 0 && fillsFrom(item, record.fuel)) {
+    return fillOf(tankOf(item, unit), unit, supplyOf(actor, record.fuel.item), now()).dry;
+  }
+  return owedBy(record, item, actor, now()).dry;
 }
 
 const consumptionMode = () => {
@@ -290,25 +445,9 @@ function announce(actor, record, result, mode) {
   });
 }
 
-/**
- * Put a lit source out, remembering how far into the current unit it got. The only writer of
- * `carried`; a light that runs dry resets it in {@link burn} instead.
- *
- * @param {foundry.abstract.Document} anchorDoc
- * @param {object} record
- */
-export async function douse(anchorDoc, record, worldTime = game.time?.worldTime ?? 0) {
-  const actor = anchorDoc?.actor;
-  const item = actor?.items?.get(record?.fuel?.itemId);
-  const unit = (record?.fuel?.hours ?? 0) * HOUR;
-
-  if (item && unit > 0) {
-    const elapsed = Math.max(0, worldTime - (record.litAt ?? worldTime));
-    const total = carriedOn(item) + elapsed;
-    await item.setFlag(MODULE_ID, `${BURN_FLAG}.carried`, total - Math.floor(total / unit) * unit);
-  }
-  return socket.request("clear", { anchorUuid: anchorDoc.uuid, id: record.id });
-}
+/** Put a lit source out. The GM's side keeps what is left of its fuel ({@link bankFuel}). */
+export const douse = (anchorDoc, record) =>
+  socket.request("clear", { anchorUuid: anchorDoc.uuid, id: record.id });
 
 /* -------------------------------------------- */
 
@@ -335,6 +474,14 @@ export function registerHooks() {
   // The hook's own `worldTime`: the global can still hold the previous value.
   Hooks.on("updateWorldTime", (worldTime) => {
     burn(worldTime).catch((error) => console.error(`${MODULE_ID} | fuel sweep failed`, error));
+  });
+
+  // The light goes with its token; a linked actor keeps the item. An unlinked one goes too.
+  Hooks.on("deleteToken", (doc) => {
+    if (!isWriter() || !doc.actorLink) return;
+    for (const record of companionList(doc)) {
+      bankFuel(doc.actor, record).catch((error) => console.error(`${MODULE_ID} | saving a light's fuel failed`, error));
+    }
   });
 
   Hooks.on("preCreateItem", (item) => {

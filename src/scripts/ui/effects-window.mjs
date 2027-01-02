@@ -13,9 +13,9 @@ import { MODULE_ID } from "../constants.mjs";
 import { t } from "../i18n.mjs";
 import * as companion from "../model/companion.mjs";
 import { presetLabel } from "../model/presets.mjs";
+import { duration } from "./duration.mjs";
 import { isWriter } from "./scene-config.mjs";
 
-const HOUR = 3600;
 
 /* -------------------------------------------- */
 /*  Markup                                      */
@@ -26,15 +26,6 @@ const esc = (value) =>
     /[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
   );
-
-/** A span of game time, rounded to the largest readable unit. */
-function duration(seconds) {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return t("Effects.Seconds", { n: s });
-  if (s < HOUR) return t("Effects.Minutes", { n: Math.round(s / 60) });
-  if (s < 24 * HOUR) return t("Effects.Hours", { n: Math.round(s / HOUR) });
-  return t("Effects.Days", { n: Math.round(s / (24 * HOUR)) });
-}
 
 /** What put this effect here, as a name rather than a uuid. */
 function sourceCell(record, owner) {

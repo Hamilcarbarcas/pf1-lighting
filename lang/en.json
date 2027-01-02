@@ -355,6 +355,7 @@
       "FuelHint": "The item consumed while this burns, and how many hours one of them lasts. Name this item itself for something that consumes itself, such as a torch. Leave the name blank to burn indefinitely."
     },
     "Fuel": {
+      "Empty": "{light} is empty and there is no {fuel} to fill it.",
       "Spent": "{actor}'s {light} used {count} × {fuel}.",
       "Would": "{actor}'s {light} has expended {count} × {fuel}. Automatic use is switched off, items must be removed manually.",
       "RanDry": "{actor}'s {light} used its last {fuel} and has gone out."

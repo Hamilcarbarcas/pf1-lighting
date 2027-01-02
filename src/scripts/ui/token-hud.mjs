@@ -13,6 +13,7 @@ import { t } from "../i18n.mjs";
 import { CUSTOM, presetChoices } from "../model/presets.mjs";
 import * as companion from "../model/companion.mjs";
 import * as lightItems from "../model/light-items.mjs";
+import { duration } from "./duration.mjs";
 
 /** De-dup marker. Per-feature, never a shared class. */
 const MARKER = "pf1-lighting-hud";
@@ -49,8 +50,8 @@ function button(lit) {
 function carriedRows(actor, current) {
   return lightItems
     .carriedBy(actor)
-    .map(({ item, entry, supply, exhausted }) => {
-      const count = Number.isFinite(supply) ? ` (${supply})` : "";
+    .map(({ item, entry, supply, left, exhausted }) => {
+      const count = Number.isFinite(supply) ? ` (${supply}${left > 0 ? ` + ${duration(left)}` : ""})` : "";
       return `
     <a class="${MARKER}-choice${item.id === current ? " active" : ""}${exhausted ? " disabled" : ""}"
        ${exhausted ? "" : `data-action="pf1LightingPick" data-item="${esc(item.id)}"`}>
@@ -174,7 +175,6 @@ function inject(hud, html) {
     event.stopPropagation();
     const lit = litBy(doc);
     if (lit) {
-      // `douse`, not `clear`: it banks the part-burnt fuel unit (§12.8).
       await lightItems.douse(doc, lit);
       buttonEl?.classList.remove("active");
       showPalette(false);
@@ -212,7 +212,7 @@ function inject(hud, html) {
         light: entry.light,
         config: entry.config,
         // The burn clock finds the item by id, so a rename keeps the part-burnt remainder
-        // (`model/light-items.douse`).
+        // (`model/light-items.bankFuel`).
         fuel: entry.fuel ? { ...entry.fuel, consumed: 0, itemId: item.id } : undefined,
         // Lets the light move with its item (§12.8.1).
         item: item.id,

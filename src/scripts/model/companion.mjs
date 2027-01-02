@@ -27,7 +27,7 @@ import { EFFECT_MARK, MODULE_ID } from "../constants.mjs";
 import { intervalMs, owe } from "../vision/motion.mjs";
 import { applyPreset, table as presetTable } from "./presets.mjs";
 import * as registry from "./registry.mjs";
-import { chargeFuel, exhausted } from "./light-items.mjs";
+import { bankFuel, canStart, chargeFuel, exhausted, startFuel } from "./light-items.mjs";
 import * as socket from "../socket.mjs";
 import { isWriter } from "../ui/scene-config.mjs";
 import { eyeOf, heightsOn, isEyeSetting } from "../heights.mjs";
@@ -241,8 +241,15 @@ async function applyOnAnchor({ anchorUuid, record }, senderId) {
     const refresh = old.docId === record.docId || sameSource || (old.configured && record.configured);
     if (oldItem ? sameItem : refresh) record.covered = true;
   }
+  // The same burn written again keeps its fuel clock; anything else ends the old one and starts anew.
+  const fresh = !(sameItem && old.litAt === record.litAt);
+  if (fresh && !canStart(doc.actor, record, old)) {
+    throw new Error(game.i18n.format("PF1LIGHTING.Fuel.Empty", { light: record.label ?? record.fuel.item, fuel: record.fuel.item }));
+  }
+  if (old && fresh) await bankFuel(doc.actor, old);
+  const started = await startFuel(doc.actor, record, { fresh });
   const next = list(doc).filter((r) => r.id !== record.id);
-  next.push(record);
+  next.push(started);
   await write(doc, next);
   return record.id;
 }
@@ -268,6 +275,9 @@ async function clearOnAnchor(
       );
   if (next.length === current.length) return 0;
   await write(doc, next);
+  for (const record of current) {
+    if (!next.includes(record)) await bankFuel(doc.actor, record);
+  }
   return current.length - next.length;
 }
 
