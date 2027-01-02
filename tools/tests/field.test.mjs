@@ -191,6 +191,21 @@ test("a moving Daylight updates spill geometry without treating identical sweeps
   assert.notEqual(oppositionGeometry(), first);
 });
 
+test("a moving light leaves spill alone unless a Daylight is on the scene", async () => {
+  const { oppositionGeometry } = await import("../../src/scripts/model/spill.mjs");
+  for (const withDay of [false, true]) {
+    const lamp = source("light", 60), shroud = source("darkness");
+    scene([lamp, shroud, ...(withDay ? [source("daylight", 150)] : [])]);
+    const first = oppositionGeometry();
+    Object.assign(lamp, { x: 90, shape: source("light", 90).shape });
+    assert.equal(oppositionGeometry() !== first, withDay);
+    // The darkness itself always counts.
+    const next = oppositionGeometry();
+    Object.assign(shroud, { x: 20, shape: source("darkness", 20).shape });
+    assert.notEqual(oppositionGeometry(), next);
+  }
+});
+
 test("a penetrating dim light over darkened ground is not ambient even at equal brightness", () => {
   const shadow = source("darkness", 0, { level: 1 });
   const lamp = source("light", 0, { level: 2, emitTier: TIER.DIM, steps: 0, cap: TIER.DIM });

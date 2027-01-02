@@ -38,7 +38,7 @@ import {
   union,
 } from "../geometry.mjs";
 import { TIER, TIER_NAME, resolveTier, tierCeiling, tierFromDarkness } from "./tiers.mjs";
-import { contest, daylightNegates, magicalDarkness, strongestBlocker } from "./contest.mjs";
+import { contest, countsAsDaylight, daylightNegates, magicalDarkness, strongestBlocker } from "./contest.mjs";
 import {
   ambientTier as sceneAmbientTier,
   activeEmitters,
@@ -629,7 +629,11 @@ export function oppositionGeometry() {
   const parts = dark.map(s => shapeVersion(s.source));
   // An aperture probe may land on a pit floor even when no sweep changed.
   parts.push(sunken.version());
-  for (const e of activeEmitters()) {
+  // Lights change spill only through Daylight's negation, which another spell can block. With no
+  // Daylight on the scene, a moving light need not force a rebuild.
+  const emitters = activeEmitters();
+  if (!emitters.some(countsAsDaylight)) return parts.join(",");
+  for (const e of emitters) {
     if (e.kind === "magical") parts.push(shapeVersion(e.source), e.source.x, e.source.y, e.source.elevation ?? 0);
   }
   return parts.join(",");
