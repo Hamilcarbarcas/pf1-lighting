@@ -68,6 +68,12 @@ export function stepTier(tier, steps) {
   return Math.min(TIER_MAX, Math.max(TIER_MIN, tier + Math.trunc(steps || 0)));
 }
 
+/** A penetrating light starts from at least ordinary darkness. No increase ever dims the ground. */
+export function raiseTier(base, steps, cap) {
+  if (!(steps > 0) || cap <= base) return base;
+  return Math.min(stepTier(Math.max(TIER.DARK, base), steps), cap);
+}
+
 /**
  * Threshold a brightness value into a tier.
  *

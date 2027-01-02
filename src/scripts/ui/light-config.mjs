@@ -195,7 +195,7 @@ function fieldset(config, negative, activation, prefix) {
   <!-- kind and level ride hidden inputs set by the visible controls: one submitting field each. -->
   <input type="hidden" name="${FLAG}.kind" value="${magical ? "magical" : "mundane"}">
   <input type="hidden" name="${FLAG}.level" value="${esc(config.level ?? 0)}" data-dtype="Number">
-  <!-- breaks() reads cancelsDarkness without checking kind (model/contest.mjs:235), so sync writes
+  <!-- Only magical sources can count as Daylight. Sync writes
        magical && checked here; a disabled checkbox would leave a stale true. -->
   <input type="hidden" name="${FLAG}.cancelsDarkness" data-dtype="Boolean"
          value="${magical && config.cancelsDarkness ? "true" : "false"}">
