@@ -14,13 +14,13 @@
  */
 
 import * as companion from "./companion.mjs";
-import { setTank, tankLeft } from "./light-items.mjs";
+import { carriedOn, retainBurn, setTank, tankLeft } from "./light-items.mjs";
 import { HUD_ID } from "../ui/token-hud.mjs";
 
 /** How long a doused light waits for its item to turn up elsewhere. */
 const WINDOW_MS = 5000;
 
-/** name → { transfer, left, sourceActorUuid, at }. The arrival may precede the queued removal. */
+/** Name, item type, compendium and initiating user → { transfer, left, sourceActorUuid, at }. The arrival may precede the queued removal. */
 const pending = new Map();
 
 const isActiveGM = () => !!game.users?.activeGM?.isSelf;
@@ -48,38 +48,77 @@ export function isItemLit(item) {
   return companion.anchorsOf(actor).some((anchor) => companion.list(anchor).some((r) => r.source === item.uuid));
 }
 
-async function onDeleteItem(item) {
+const transferKey = (item, userId) =>
+  JSON.stringify([item.name, item.type, item._stats?.compendiumSource ?? null, userId]);
+
+async function onDeleteItem(item, userId) {
   if (!isActiveGM() || !item?.actor) return;
   const found = litBy(item.actor, item.id);
-  if (!found) return;
+  if (!found) return companion.lostItem(item.actor, item.id);
   const transfer = companion.takeItem(found.anchor, found.record);
   const left = tankLeft(item, found.record);
-  pending.set(item.name, { transfer, left, sourceActorUuid: item.actor.uuid, at: Date.now() });
+  const key = transferKey(item, userId);
+  const previous = pending.get(key);
+  // A later quantity update is a handoff only if the stack grew by the amount removed.
+  // Snapshot matching stacks once on a lit item leaving, never on ordinary inventory updates.
+  const quantities = new Map();
+  for (const token of canvas.scene?.tokens ?? []) {
+    for (const candidate of token.actor?.items ?? []) {
+      if (candidate.name === item.name && transferKey(candidate, userId) === key) {
+        quantities.set(candidate.uuid ?? candidate, candidate.system?.quantity ?? 0);
+      }
+    }
+  }
+  const entry = {
+    quantities, transfer, left, carried: carriedOn(item), sourceActorUuid: item.actor.uuid, at: Date.now(), count: item.system?.quantity ?? 1,
+    ambiguous: !!previous && Date.now() - previous.at <= WINDOW_MS,
+  };
+  pending.set(key, entry);
+  const timer = setTimeout(() => {
+    if (pending.get(key) === entry) pending.delete(key);
+  }, WINDOW_MS);
+  timer.unref?.();
   await transfer;
 }
 
-async function onArrive(item) {
+async function onArrive(item, userId, merged = false) {
   if (!isActiveGM() || !item?.actor) return;
-  const entry = pending.get(item.name);
-  if (!entry) return;
-  if (Date.now() - entry.at > WINDOW_MS) {
-    pending.delete(item.name);
+  const key = transferKey(item, userId);
+  const entry = pending.get(key);
+  if (!entry || entry.ambiguous || Date.now() - entry.at > WINDOW_MS) return;
+  if (item.actor.uuid === entry.sourceActorUuid) return;
+  const quantity = item.system?.quantity ?? 1;
+  const before = merged ? entry.quantities.get(item.uuid ?? item) : 0;
+  if (before === undefined || quantity - before !== entry.count) return;
+  // A creation batch can contain multiple identical candidates. Never choose by hook order.
+  if (entry.candidate) {
+    if (entry.candidate !== item) entry.ambiguous = true;
     return;
   }
-  if (item.actor.uuid === entry.sourceActorUuid) return;
-
-  // A token to hang it on, and none already carrying a HUD light.
-  const anchor = companion.anchorsOf(item.actor)[0];
-  pending.delete(item.name);
+  entry.candidate = item;
+  await Promise.resolve();
+  if (pending.get(key) !== entry) return;
+  pending.delete(key);
+  if (entry.ambiguous) return;
+  const anchors = companion.anchorsOf(item.actor);
+  const anchor = anchors.length === 1 ? anchors[0] : null;
   const free = anchor && !companion.list(anchor).some((r) => r.id === HUD_ID);
 
   const record = await entry.transfer;
   // Before the light: a lantern with oil in it needs none from its new bearer.
-  const fill = (lit) => (entry.left === null ? null : setTank(item, entry.left, lit));
+  const fill = (lit) => {
+    if (entry.left !== null) return setTank(item, entry.left, lit);
+    if (record && itemIdOf(record) && !litBy(item.actor, item.id)) {
+      return retainBurn(item, record, entry.carried, lit);
+    }
+  };
   await fill(!!(free && record));
   if (!free || !record) return;
+  // Moving the actual item supersedes the original scene's temporary placement.
+  const next = { ...record };
+  delete next.placement;
   const lit = await companion.receiveItem(anchor, {
-    ...record,
+    ...next,
     docId: foundry.utils.randomID(),
     fuel: record.fuel ? { ...record.fuel, itemId: item.id } : undefined,
     item: item.id,
@@ -88,15 +127,19 @@ async function onArrive(item) {
 }
 
 export function registerHooks() {
-  Hooks.on("deleteItem", (item) => {
-    onDeleteItem(item).catch((error) => console.error("pf1-lighting | carry: dousing a moved light failed", error));
+  Hooks.on("deleteItem", (item, options, userId) => {
+    onDeleteItem(item, userId).catch((error) => console.error("pf1-lighting | carry: dousing a moved light failed", error));
   });
-  Hooks.on("createItem", (item) => {
-    onArrive(item).catch((error) => console.error("pf1-lighting | carry: relighting a moved light failed", error));
+  Hooks.on("createItem", (item, options, userId) => {
+    onArrive(item, userId).catch((error) => console.error("pf1-lighting | carry: relighting a moved light failed", error));
   });
   // Merging into a stack the receiver already holds is an update, not a create.
-  Hooks.on("updateItem", (item, changed) => {
+  Hooks.on("updateItem", (item, changed, options, userId) => {
     if (!foundry.utils.hasProperty(changed, "system.quantity")) return;
-    onArrive(item).catch((error) => console.error("pf1-lighting | carry: relighting a moved light failed", error));
+    if (isActiveGM() && item?.actor && item.system?.quantity <= 0) {
+      companion.lostItem(item.actor, item.id).catch(error => console.error("pf1-lighting | supply check failed", error));
+      return;
+    }
+    onArrive(item, userId, true).catch((error) => console.error("pf1-lighting | carry: relighting a moved light failed", error));
   });
 }

@@ -26,6 +26,7 @@ A complete overhaul of Foundry's lighting system to match Pathfinder 1e's rules 
     - [Fuel](#fuel)
     - [Light on an item](#light-on-an-item)
     - [Light Effects Menu](#light-effects-menu)
+    - [Move one light effect](#move-one-light-effect)
   - [Overlapping increases](#overlapping-increases)
   - [Ambient lighting changes](#ambient-lighting-changes)
     - [Interior regions](#interior-regions)
@@ -311,6 +312,9 @@ The badge can be disabled with **Show light badge on tokens** in the module sett
 
 ### Fuel
 
+A torch or candle consumes the stack you selected. Light another stack when it runs out.
+Lanterns and lamps can draw from any matching stack of oil.
+
 A light burns its fuel in game time.
 
 - **Lanterns and lamps** use up a flask of oil when lit, and burn what is inside them. What is left stays
@@ -371,6 +375,32 @@ Covering a source hides its emission and token badge while its duration and fuel
 Other effects on the same bearer are unaffected. Uncovering restores the effect at the bearer's
 current position if the source is still valid. A different item chosen in the same HUD slot
 starts uncovered. Use **×** to end the effect.
+
+### Move one light effect
+
+Right-click the light button on a token you own. Choose **Drop light** beside the
+effect, then click a point inside the map. **Attach to token** moves it to a
+visible token you control. Select a point with just one eligible token.
+**Return to owner** brings it back. Right-click or press Escape to cancel.
+GMs can also use the controls in **Light Effects**.
+
+These actions move the light. Its original item or spell stays with its owner
+and keeps its fuel, duration and cover. A dropped light keeps its direction,
+elevation and level. An attached light follows the new bearer. Deleting the
+temporary bearer suppresses the light until a GM returns or moves it. Deleting
+the original source ends the effect.
+
+The window shows the original owner and current location. Click the location to
+pan there. Status describes the whole source. Darkness may affect only part of a
+light's footprint. The fuel column shows time left in the current unit, and
+**Ends** shows the remaining duration of a timed effect. Expired or extinguished
+effects stop emitting and disappear when their records are cleared.
+
+Handing the physical item to someone else replaces its temporary placement.
+Automatic relighting matches a single compatible arrival by name, type, compendium
+source, quantity and initiating user within five seconds. Identical transfers can
+be ambiguous. Check the recipient's light if several items moved at once or their
+light slot was already in use. An identical unrelated arrival can also match.
 
 ## Overlapping increases
 

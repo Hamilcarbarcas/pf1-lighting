@@ -13,7 +13,9 @@ import { MODULE_ID } from "../constants.mjs";
 import { t } from "../i18n.mjs";
 import * as companion from "../model/companion.mjs";
 import { presetLabel } from "../model/presets.mjs";
-import { duration } from "./duration.mjs";
+import { placeControl } from "./placement.mjs";
+import { fuelOf, douse } from "../model/light-items.mjs";
+import { duration, clock } from "./duration.mjs";
 import { isWriter } from "./scene-config.mjs";
 
 
@@ -38,8 +40,11 @@ function sourceCell(record, owner) {
 }
 
 /** What it is burning, and how far through. */
-function fuelCell(record, worldTime) {
+function fuelCell(doc, record, worldTime) {
   if (!record.fuel?.item) return `<span class="pf1-lighting-effects-none">—</span>`;
+  const item = doc.actor?.items.get(record.fuel.itemId);
+  const fuel = item && fuelOf(item, worldTime);
+  const remaining = fuel ? ` · ${esc(clock(fuel.left))}` : "";
   const burnt = Math.max(0, worldTime - (record.litAt ?? worldTime));
   const spent = record.fuel.consumed ?? 0;
   const tip = t("Effects.FuelTip", {
@@ -48,7 +53,7 @@ function fuelCell(record, worldTime) {
   });
   return `<span data-tooltip="${esc(tip)}">${esc(record.fuel.item)}${
     spent ? ` <strong>×${spent}</strong>` : ""
-  }</span>`;
+  }${remaining}</span>`;
 }
 
 /** When it ends, if anything has said. */
@@ -65,6 +70,20 @@ function expiryCell(record, worldTime) {
 /*  The application                             */
 /* -------------------------------------------- */
 
+function placementButtons(doc, record) {
+  if (!companion.canMove(doc, record)) return "";
+  const action = (op, icon) => `<a data-action="place" data-operation="${op}" data-anchor="${esc(doc.uuid)}"
+    data-record="${esc(record.id)}" data-key="${esc(record.docId)}" aria-label="${esc(t("Effects." + op))}"
+    data-tooltip="${esc(t("Effects." + op))}"><i class="fa-solid fa-${icon}"></i></a>`;
+  return action("Drop", "location-dot") + action("Attach", "link") +
+    (record.placement ? action("Return", "rotate-left") : "");
+}
+
+function location(doc, record) {
+  if (record.placement?.levels) return t("Effects.Ground");
+  return companion.carrier(doc, record)?.name ?? t("Effects.Missing");
+}
+
 class EffectsWindow extends foundry.applications.api.ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "pf1-lighting-effects",
@@ -75,12 +94,13 @@ class EffectsWindow extends foundry.applications.api.ApplicationV2 {
       icon: "fa-solid fa-lightbulb",
       resizable: true,
     },
-    position: { width: 720, height: "auto" },
+    position: { width: 920, height: "auto" },
     actions: {
       cover: EffectsWindow.#onCover,
       clearOne: EffectsWindow.#onClearOne,
       clearOrphans: EffectsWindow.#onClearOrphans,
       panTo: EffectsWindow.#onPanTo,
+      place: (event, target) => placeControl(target.dataset),
       refresh: EffectsWindow.#onRefresh,
     },
   };
@@ -131,21 +151,24 @@ ${this.#footer(0)}`;
         ({ doc, record, owner, orphan, worldTime }) => `
     <tr${orphan ? ' class="pf1-lighting-effects-row-orphan"' : ""}>
       <td>
-        <a data-action="panTo" data-anchor="${esc(doc.uuid)}"
-           data-tooltip="${esc(t("Effects.PanTo"))}">${esc(doc.name ?? doc.documentName)}</a>
+        <a data-action="panTo" data-anchor="${esc(doc.uuid)}" data-key="${esc(record.docId)}"
+           data-tooltip="${esc(t("Effects.PanTo"))}">${esc(location(doc, record))}</a>
       </td>
-      <td>${esc(record.label ?? "")}${record.covered ? ` <strong>(${esc(t("Effects.Covered"))})</strong>` : ""}</td>
+      <td>${esc(doc.name ?? doc.documentName)}</td>
+      <td>${esc(record.label ?? "")}</td>
+      <td>${esc(t("Effects." + companion.stateOf(doc, record, orphan)))}</td>
       <td>${esc(record.preset ? presetLabel(record.preset) : "—")}</td>
       <td>${sourceCell(record, owner)}</td>
-      <td>${fuelCell(record, worldTime)}</td>
+      <td>${fuelCell(doc, record, worldTime)}</td>
       <td>${expiryCell(record, worldTime)}</td>
       <td class="pf1-lighting-effects-controls">
+        ${orphan ? "" : placementButtons(doc, record)}
         ${orphan || (Number.isFinite(record.expires) && record.expires <= worldTime) || !companion.hasSupply(doc, record) ? "" : `<a data-action="cover"
            data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}" data-key="${esc(record.docId)}"
            data-covered="${!record.covered}" aria-label="${esc(t(record.covered ? "Effects.Uncover" : "Effects.Cover"))}"
            data-tooltip="${esc(t(record.covered ? "Effects.Uncover" : "Effects.Cover"))}">
            <i class="fa-solid fa-eye${record.covered ? "" : "-slash"}"></i></a>`}
-        <a data-action="clearOne" data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}"
+        <a data-action="clearOne" data-key="${esc(record.docId)}" data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}"
            data-tooltip="${esc(t("Effects.Clear"))}"><i class="fa-solid fa-xmark"></i></a>
       </td>
     </tr>`
@@ -157,7 +180,9 @@ ${this.#footer(0)}`;
   <thead>
     <tr>
       <th>${esc(t("Effects.Anchor"))}</th>
+      <th>${esc(t("Effects.Owner"))}</th>
       <th>${esc(t("Effects.Label"))}</th>
+      <th>${esc(t("Effects.Status"))}</th>
       <th>${esc(t("Common.Preset"))}</th>
       <th>${esc(t("Effects.Source"))}</th>
       <th>${esc(t("Emits.Fuel"))}</th>
@@ -206,7 +231,7 @@ ${this.#footer(orphans)}`;
     for (const hook of EffectsWindow.#HOOKS) Hooks.off(hook, this.#onDocChange);
   }
 
-  static #HOOKS = ["updateToken", "updateTile", "updateRegion", "updateWorldTime"];
+  static #HOOKS = ["updateToken", "deleteToken", "updateTile", "deleteTile", "updateRegion", "deleteRegion", "updateWorldTime", "updateItem", "deleteItem"];
 
   /* -------------------------------------------- */
   /*  Actions                                     */
@@ -214,10 +239,11 @@ ${this.#footer(orphans)}`;
 
   static async #onPanTo(event, target) {
     const doc = await fromUuid(target.dataset.anchor);
-    const object = doc?.object;
-    if (!object) return;
-    await canvas.animatePan({ x: object.center?.x ?? doc.x, y: object.center?.y ?? doc.y });
-    object.control?.({ releaseOthers: true });
+    const record = doc && companion.list(doc).find(r => r.docId === target.dataset.key);
+    if (!record || doc.parent !== canvas.scene) return;
+    const { x, y } = companion.emissionPoint(doc, record);
+    await canvas.animatePan({ x, y });
+    if (!record.placement?.levels) companion.carrier(doc, record)?.object?.control?.({ releaseOthers: true });
   }
 
   static async #onCover(event, target) {
@@ -234,11 +260,10 @@ ${this.#footer(orphans)}`;
   }
 
   static async #onClearOne(event, target) {
-    const { anchor, record } = target.dataset;
+    const { anchor, record, key } = target.dataset;
     const doc = await fromUuid(anchor);
-    if (!doc) return;
-    // Through the ordinary API, relay and ownership check included (§12.5).
-    await companion.clear(doc, record);
+    if (!doc || !game.user.isGM) return;
+    await douse(doc, { id: record, docId: key });
     this.render();
   }
 

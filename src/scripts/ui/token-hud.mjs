@@ -10,6 +10,7 @@
 
 import { MODULE_ID } from "../constants.mjs";
 import { t } from "../i18n.mjs";
+import { placeControl } from "./placement.mjs";
 import { CUSTOM, presetChoices } from "../model/presets.mjs";
 import * as companion from "../model/companion.mjs";
 import * as lightItems from "../model/light-items.mjs";
@@ -70,10 +71,21 @@ function button(lit) {
 </button>`;
 }
 
+function placementRows(doc) {
+  return companion.list(doc).filter(r => companion.canMove(doc, r)).map(r => {
+    const action = (operation, icon) => `<a class="${MARKER}-choice" data-action="pf1LightingPlace"
+      data-anchor="${esc(doc.uuid)}" data-record="${esc(r.id)}" data-key="${esc(r.docId)}" data-operation="${operation}">
+      <i class="fa-solid fa-${icon}"></i><span>${esc(t("Effects." + operation))} · ${esc(r.label)}</span></a>`;
+    return action("Drop", "location-dot") + action("Attach", "link") +
+      (r.placement ? action("Return", "rotate-left") : "");
+  }).join("");
+}
+
 /** The light sources an actor is carrying. Exhausted entries are shown disabled, not omitted. */
 function carriedRows(actor, current) {
   return lightItems
     .carriedBy(actor)
+    .filter(({ item }) => game.user.isGM || (item.visible !== false && item.testUserPermission?.(game.user, "OBSERVER") !== false))
     .map(({ item, entry, supply, exhausted }) => {
       const count = Number.isFinite(supply) ? ` (${supply})` : "";
       // A bar rather than the time, which would widen the list. A fresh torch has none.
@@ -120,18 +132,18 @@ function inject(hud, html) {
   const doc = hud.object?.document;
   if (!doc) return;
 
+  // The HUD element is reused between tokens.
+  for (const stale of html.querySelectorAll(`.${MARKER}, .${MARKER}-palette`)) stale.remove();
+
   // Everyone picks from what the actor carries; a GM also gets the full preset list as an override
   // that ignores inventory and fuel (§12.9).
   const isGM = game.user.isGM;
   const carried = lightItems.carriedBy(doc.actor);
   // No button for a player with nothing to light.
-  if (!isGM && !carried.length) return;
+  if (!isGM && !carried.length && !companion.list(doc).some(r => companion.canMove(doc, r))) return;
 
   const column = html.querySelector(".col.left");
   if (!column) return;
-  // The HUD element is reused between tokens.
-  for (const stale of html.querySelectorAll(`.${MARKER}, .${MARKER}-palette`)) stale.remove();
-
   const record = litBy(doc);
 
   const override = isGM
@@ -142,7 +154,11 @@ function inject(hud, html) {
   // One `.palette`, the button's next sibling, swapping contents between the two lists:
   // `astora-mod/hud-overflow` relocates a button together with its next-sibling palette. Handlers
   // are dispatched by `data-action`, so swapped rows need no rebinding.
-  const carriedList = `${override}${carriedRows(doc.actor, record?.fuel?.itemId ?? null)}`;
+  // A placement may add a Return action while the HUD is still open.
+  const carriedList = () => {
+    const lit = litBy(doc);
+    return placementRows(doc) + override + carriedRows(doc.actor, lit?.item ?? lit?.fuel?.itemId);
+  };
   const presetList = isGM ? paletteRows(record?.preset ?? null) : "";
 
   column.insertAdjacentHTML(
@@ -152,7 +168,7 @@ function inject(hud, html) {
 
   const buttonEl = column.querySelector(`.${MARKER}`);
   const paletteEl = column.querySelector(`.${MARKER}-palette`);
-  if (paletteEl) paletteEl.innerHTML = carriedList;
+  if (paletteEl) paletteEl.innerHTML = carriedList();
 
   /**
    * Align a panel's top with the button. Core sets only the horizontal position, and the column is
@@ -192,7 +208,7 @@ function inject(hud, html) {
     if (!paletteEl) return;
     // Reopening always starts on the carried list.
     if (visible) {
-      paletteEl.innerHTML = carriedList;
+      paletteEl.innerHTML = carriedList();
       place(paletteEl);
     }
     paletteEl.classList.toggle("active", visible);
@@ -222,6 +238,13 @@ function inject(hud, html) {
     // Re-placed: the preset list is longer and may need the shift.
     place(paletteEl);
     paletteEl.classList.add("active");
+  };
+
+  hud.options.actions.pf1LightingPlace = (event, target) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showPalette(false);
+    return placeControl((target ?? event.target.closest("[data-key]")).dataset);
   };
 
   hud.options.actions.pf1LightingPick = async (event) => {

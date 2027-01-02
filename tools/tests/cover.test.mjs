@@ -292,6 +292,342 @@ test("an inventory transfer waits for a pending cover write on the former bearer
 
 // ---- Lanterns: the flask is paid for when it is poured in ----
 
+function sceneForPlacement(mode = "ignore") {
+  const f = setup(mode);
+  const scene = f.doc.parent;
+  scene.dimensions = { sceneRect: { contains: (x, y) => x >= 0 && y >= 0 && x < 800 && y < 600 } };
+  scene.tokens.get = id => scene.tokens.find(d => d.id === id);
+  const other = f.token("other");
+  other.id = other.uuid;
+  other.x = 500;
+  f.doc.id = f.doc.uuid;
+  globalThis.fromUuidSync = id => f.docs.get(id);
+  return { ...f, scene, other };
+}
+
+const place = (doc, r, dest) => companion.move(doc.uuid, r.id, r.docId, dest);
+const floor = { x: 150, y: 260 };
+
+test("drop one cone and keep its identity, level, facing, clock, cover and sibling through reload", async () => {
+  const { doc, active, docs } = sceneForPlacement();
+  Object.assign(doc, { level: "ground", rotation: 280, elevation: 5 });
+  docs.set("buff", { documentName: "Item", type: "buff", system: { active: true } });
+  await companion.apply(doc, { id: "beam", source: "buff", light: { angle: 90 }, expires: 250 });
+  await companion.apply(doc, { id: "other", preset: "candle" });
+  const [r, sibling] = companion.list(doc);
+  companion.sync();
+  await cover(doc, r);
+  assert.ok(await place(doc, r, { ...floor, elevation: 87, rotation: 7 }));
+  companion.sync();
+  assert.equal(await companion.stateOf(doc, record(doc, "beam")), "Covered");
+  assert.equal(active.size, 1);
+  companion.teardown();
+  doc.flags = JSON.parse(JSON.stringify(doc.flags));
+  Object.assign(doc, { rotation: 135, x: 330, level: "upstairs" });
+  game.time.worldTime = 120;
+  await cover(doc, r, false);
+  companion.sync();
+  const beam = active.get(r.docId);
+  assert.deepEqual([beam.x, beam.y, beam.elevation, beam.rotation, beam.levels], [150, 260, 5, 280, ["ground"]]);
+  assert.equal(active.get(sibling.docId).x, 330);
+  assert.deepEqual(record(doc, "other"), sibling);
+  assert.ok(await place(doc, r, null));
+  companion.sync();
+  assert.deepEqual(record(doc, r.id), r);
+  assert.equal(active.get(r.docId).rotation, 135);
+  game.time.worldTime = 250;
+  assert.equal(await companion.stateOf(doc, r), "Expired");
+  assert.equal(await place(doc, r, floor), false);
+  assert.equal((await companion.sweep()).expired, 1);
+  companion.sync();
+  assert.deepEqual([...active.keys()], [sibling.docId]);
+});
+
+test("a borrowed light or darkness tracks only the new carrier and can return after deletion", async () => {
+  for (const negative of [true, false]) {
+    const { doc, active, other, scene } = sceneForPlacement();
+    await companion.apply(doc, { id: "beam", light: { negative, angle: 60 } });
+    const [r] = companion.list(doc);
+    companion.sync();
+    await place(doc, r, floor);
+    companion.sync();
+    assert.ok(await place(doc, r, { tokenId: other.id }));
+    companion.sync();
+    assert.equal(active.size, 1);
+    assert.deepEqual(companion.list(other), []);
+    assert.equal(active.get(r.docId).x, other.x);
+    doc.x += 80;
+    assert.equal(companion.moved(doc), 0);
+    other.x += 40;
+    other.rotation = 60;
+    assert.equal(companion.moved(other), 1);
+    assert.equal(active.get(r.docId).rotation, 60);
+    assert.equal(active.get(r.docId).x, other.x);
+    other.hidden = true;
+    assert.equal(companion.sync().removed, 1);
+    assert.equal(await companion.stateOf(doc, record(doc, r.id)), "Suppressed");
+    other.hidden = false;
+    assert.equal(companion.sync().built, 1);
+    scene.tokens.splice(scene.tokens.indexOf(other), 1);
+    assert.equal(companion.sync().removed, 1);
+    assert.equal(companion.canMove(doc, record(doc, r.id), users.get("owner")), false);
+    assert.ok(await place(doc, r, null));
+    companion.sync();
+    assert.equal(active.get(r.docId).x, doc.x);
+  }
+});
+
+test("the writer rejects invalid points, missing targets, hidden inventory, unauthorized users and stale requests", async () => {
+  const { doc, other, docs } = sceneForPlacement();
+  const item = torch(doc, "only");
+  await companion.apply(doc, { id: "hud", item: item.id });
+  const [r] = companion.list(doc);
+  const dest = { tokenId: other.id };
+  const owner = users.get("owner");
+  const original = structuredClone(doc.flags);
+  for (const target of [{ x: -1, y: 1 }, { x: 799.7, y: 4 }, { x: 0, y: NaN }, { x: 1, y: Infinity },
+    { tokenId: doc.id }, { tokenId: "missing" }, {}, undefined]) {
+    assert.equal(await place(doc, r, target), false);
+  }
+  other.hidden = true;
+  assert.equal(await place(doc, r, dest), false);
+  other.hidden = false;
+  game.user = owner;
+  other.canUserModify = () => false;
+  assert.equal(await place(doc, r, dest), false);
+  item.visible = false;
+  assert.equal(await place(doc, r, floor), false);
+  item.visible = true;
+  item.testUserPermission = () => false;
+  assert.equal(await place(doc, r, floor), false);
+  item.testUserPermission = () => true;
+  assert.equal(companion.canMove(doc, { ...r, covered: true }), false);
+  docs.set("private", { visible: false });
+  assert.equal(companion.canMove(doc, { ...r, source: "private" }), false);
+  assert.deepEqual(doc.flags, original);
+  assert.ok(await place(doc, r, floor));
+  game.user = gm;
+  await companion.apply(doc, { id: "hud", item: torch(doc, "replacement").id });
+  assert.equal(record(doc, "hud").placement, undefined);
+  assert.equal(await place(doc, r, null), false);
+  await fuel.douse(doc, r);
+  assert.notEqual(record(doc, "hud").docId, r.docId);
+});
+
+test("lost supply and a missing backing item never relight or bill another stack", async () => {
+  const { doc, active } = sceneForPlacement("consume");
+  const spare = torch(doc, "spare"), item = torch(doc, "one");
+  await companion.apply(doc, { id: "hud", item: item.id, fuel: { itemId: item.id, item: "Torch", hours: 1 } });
+  const [r] = companion.list(doc);
+  await place(doc, r, floor);
+  companion.sync();
+  item.system.quantity = 0;
+  companion.sync();
+  assert.equal(active.size, 0);
+  assert.equal(await companion.stateOf(doc, record(doc, "hud")), "Extinguished");
+  doc.actor.items.pop();
+  assert.equal(await place(doc, r, null), false);
+  await fuel.burn(3900);
+  assert.equal(spare.system.quantity, 2);
+  assert.equal(record(doc, "hud"), undefined);
+});
+
+test("selecting either torch stack charges just that stack, including the Torches alias", async () => {
+  for (const index of [0, 1]) for (const name of ["Torch", "Torches"]) {
+    const { doc } = sceneForPlacement("consume");
+    const items = [torch(doc, "a"), torch(doc, "b")];
+    const item = items[index];
+    item.system.quantity = 1;
+    item.name = name;
+    game.settings.get = (_m, k) => k === "fuelConsumption" ? "consume" : {};
+    assert.equal(fuel.carriedBy(doc.actor).find(entry => entry.item === item).supply, 1);
+    await companion.apply(doc, { id: "hud", item: item.id, preset: "torch", fuel: { itemId: item.id, item: "Torch", hours: 1 } });
+    const [r] = companion.list(doc);
+    doc.rotation = 120;
+    await place(doc, r, floor);
+    game.time.worldTime += 1800;
+    await companion.apply(doc, { id: "hud", item: item.id, preset: "torch", fuel: r.fuel });
+    assert.equal(record(doc, "hud").litAt, r.litAt);
+    assert.equal(record(doc, "hud").placement.rotation, 120);
+    await fuel.burn(3700);
+    assert.equal(items[1 - index].system.quantity, 2);
+    assert.equal(item.system.quantity, 0);
+    assert.equal(record(doc, "hud"), undefined);
+  }
+});
+
+test("physical transfer ends map placement and preserves remaining oil, cover and expiry exactly once", async () => {
+  const { doc, other, active } = sceneForPlacement("consume");
+  const item = lantern(doc, "lamp", 1);
+  await light(doc, item, { expires: 30000 });
+  const [r] = companion.list(doc);
+  await place(doc, r, floor);
+  await cover(doc, r);
+  at(2);
+  hooks.deleteItem(item);
+  const arrived = lantern(other, "new");
+  hooks.createItem(arrived);
+  hooks.createItem(arrived);
+  await tick();
+  const received = record(other, "hud");
+  assert.equal(received.placement, undefined);
+  assert.equal(received.expires, r.expires);
+  assert.equal(received.litAt, r.litAt);
+  assert.equal(received.covered, true);
+  assert.equal(fuel.fuelOf(arrived).left, 4 * HOUR);
+  assert.equal(companion.list(doc).length, 0);
+  assert.equal(companion.list(other).length, 1);
+  await cover(other, received, false);
+  companion.sync();
+  assert.equal(active.size, 1);
+  assert.equal(active.get(received.docId).x, other.x);
+});
+
+test("a local preview never commits on cancel, invalid drop, overlapping targets or a stale effect", async t => {
+  const { placeControl } = await import("../../src/scripts/ui/placement.mjs");
+  const { doc, other } = sceneForPlacement();
+  await companion.apply(doc, { id: "fixed", preset: "torch" });
+  const [r] = companion.list(doc);
+  const saved = { window: globalThis.window, ui: globalThis.ui, PIXI: globalThis.PIXI, Hooks };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.window = new EventTarget();
+  globalThis.Hooks = { on() {}, off() {} };
+  globalThis.ui = { notifications: { warn() {}, info() {} } };
+  game.i18n.localize = key => key;
+  globalThis.PIXI = { Graphics: class {
+    clear() {} destroy() {} lineStyle() {} drawCircle() {}
+  } };
+  canvas.interface = { addChild() {} };
+  canvas.app = { view: window };
+  canvas.canvasCoordinatesFromClient = point => point;
+  const token = { document: other, id: other.id, bounds: { contains: () => true } };
+  canvas.tokens = { placeables: [token, { ...token }] };
+  const preview = operation => placeControl({ anchor: doc.uuid, record: r.id, key: r.docId, operation });
+  const send = (type, extra = {}) => window.dispatchEvent(Object.assign(new Event(type),
+    { clientX: 150, clientY: 260, button: 0, ...extra }));
+  for (const [event, opts] of [["keydown", { key: "Escape" }], ["pointerdown", { button: 2 }],
+    ["blur", {}], ["pointerdown", { clientX: -5 }]]) {
+    await preview("Drop");
+    send("pointermove");
+    send(event, opts);
+    send("pointerdown");
+  }
+  await preview("Attach");
+  send("pointerdown");
+  await tick();
+  assert.equal(record(doc, r.id), r);
+  canvas.tokens.placeables.pop();
+  await preview("Attach");
+  send("pointerdown");
+  await tick();
+  assert.deepEqual(record(doc, r.id).placement, { tokenId: other.id });
+  await preview("Drop");
+  await companion.apply(doc, { id: r.id, preset: "candle" });
+  send("pointerdown");
+  await tick();
+  assert.equal(record(doc, r.id).placement, undefined);
+});
+
+test("a changed quantity or a same-name item from another user cannot steal a pending light", async () => {
+  const { doc, other } = sceneForPlacement();
+  const item = torch(doc, "first");
+  const existing = torch(other, "existing");
+  existing.system.quantity = 8;
+  foundry.utils.hasProperty = () => true;
+  await companion.apply(doc, { id: "hud", item: item.id, preset: "torch" });
+  hooks.deleteItem(item, {}, "giver");
+  existing.system.quantity -= 1;
+  hooks.updateItem(existing, { system: { quantity: 7 } }, {}, "giver");
+  hooks.createItem(torch(other, "same"), {}, "different-user");
+  await tick();
+  assert.equal(record(other, "hud"), undefined);
+  existing.system.quantity = 10;
+  hooks.updateItem(existing, { system: { quantity: 10 } }, {}, "giver");
+  await tick();
+  assert.equal(record(other, "hud").item, existing.id);
+});
+
+test("a single arrival batch with two identical items cannot relight the wrong one", async () => {
+  const { doc, other } = sceneForPlacement();
+  const item = torch(doc, "first");
+  await companion.apply(doc, { id: "hud", item: item.id, preset: "torch" });
+  hooks.deleteItem(item, {}, "batch");
+  hooks.createItem(torch(other, "a"), {}, "batch");
+  hooks.createItem(torch(other, "b"), {}, "batch");
+  await tick();
+  assert.equal(companion.list(doc).length + companion.list(other).length, 0);
+});
+
+test("emptying one stack retires its light even after a restock, while oil pools across flasks", async () => {
+  const { doc, active } = sceneForPlacement("consume");
+  foundry.utils.hasProperty = () => true;
+  const item = torch(doc, "stub");
+  await companion.apply(doc, { id: "hud", item: item.id, preset: "torch" });
+  await place(doc, record(doc, "hud"), floor);
+  item.system.quantity = 0;
+  hooks.updateItem(item, { system: { quantity: 0 } });
+  await tick();
+  item.system.quantity = 1;
+  companion.sync();
+  assert.equal(active.size, 0);
+  const lamp = lantern(doc, "lamp", 1);
+  const extra = torch(doc, "oil2");
+  extra.name = "Oil (flask)";
+  await light(doc, lamp);
+  await place(doc, record(doc, "hud"), floor);
+  await fuel.burn(at(6));
+  assert.equal(lamp.oil.system.quantity, 0);
+  assert.equal(extra.system.quantity, 1);
+  assert.equal(record(doc, "hud").placement.x, floor.x);
+});
+
+test("merging a partly used torch preserves the selected unit and its next bill", async () => {
+  const { doc, other } = sceneForPlacement("consume");
+  game.settings.get = (_m, k) => k === "fuelConsumption" ? "consume" : {};
+  foundry.utils.hasProperty = () => true;
+  const giver = torch(doc, "old"), receiver = torch(other, "new");
+  const stack = (item, carried) => {
+    item.getFlag = () => carried;
+    item.setFlag = async (_module, _key, value) => { carried = value; };
+  };
+  stack(giver, 1800);
+  stack(receiver, 0);
+  await companion.apply(doc, { id: "hud", item: giver.id,
+    fuel: { itemId: giver.id, hours: 1, item: "Torch" } });
+  at(0.25);
+  assert.equal(fuel.fuelOf(giver).left, 900);
+  hooks.deleteItem(giver, {}, "merge");
+  receiver.system.quantity += giver.system.quantity;
+  hooks.updateItem(receiver, { system: { quantity: 4 } }, {}, "merge");
+  await tick();
+  assert.equal(fuel.fuelOf(receiver).left, 900);
+  await fuel.burn(at(0.5) - 1);
+  assert.equal(receiver.system.quantity, 4);
+  await fuel.burn(at(0.5));
+  assert.equal(receiver.system.quantity, 3);
+  assert.equal(fuel.fuelOf(receiver).left, 3600);
+});
+
+test("a torch arriving at an occupied slot banks elapsed time and stays out", async () => {
+  const { doc, other } = sceneForPlacement("consume");
+  game.settings.get = (_m, k) => k === "fuelConsumption" ? "consume" : {};
+  const item = torch(doc, "a");
+  await companion.apply(other, { id: "hud", preset: "candle" });
+  await companion.apply(doc, { id: "hud", item: item.id,
+    fuel: { itemId: item.id, hours: 1, item: "Torch" } });
+  at(0.25);
+  hooks.deleteItem(item, {}, "busy");
+  const receiver = torch(other, "b");
+  let carried = 0;
+  receiver.getFlag = () => carried;
+  receiver.setFlag = async (_m, _k, value) => { carried = value; };
+  hooks.createItem(receiver, {}, "busy");
+  await tick();
+  assert.equal(fuel.fuelOf(receiver).left, 2700);
+  assert.equal(record(other, "hud").preset, "candle");
+  assert.equal(companion.list(doc).length, 0);
+});
+
 const HOUR = 3600;
 function lantern(doc, id, flasks = null, burn = null) {
   const flags = burn ? { burn } : {};
