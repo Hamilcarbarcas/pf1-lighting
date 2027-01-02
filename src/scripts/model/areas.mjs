@@ -265,16 +265,20 @@ function boundsOf(area) {
  * @param {boolean} [options.derived=true] - Include computed areas (§3.4's spill). Pass `false`
  *   to ask what tier the room is, ignoring spill. For `model/spill.mjs`, whose own guard would
  *   otherwise switch spill off one rebuild after it lit.
+ * @param {object[]} [options.trace] Collect the applied regions for a GM inspection.
  * @returns {number} A {@link TIER} value
  */
-export function ambientTierAt(point, base, { derived = true } = {}) {
+export function ambientTierAt(point, base, { derived = true, trace = null } = {}) {
   const list = areas();
   if (!list.length || !point) return base;
 
   let tier = base;
   for (const area of list) {
     if (!derived && area.derived) continue;
-    if (covers(area, point)) tier = foldTier(tier, area);
+    if (!covers(area, point)) continue;
+    const before = tier;
+    tier = foldTier(tier, area);
+    trace?.push({ area, before, after: tier });
   }
   return tier;
 }

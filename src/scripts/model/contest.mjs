@@ -250,11 +250,13 @@ export function compareReductions(a, b, ambient) {
  * @param {{B: number, kind: string, level: number}[]} emitters - Each with the
  *   brightness it contributes *here*, already resolved by the caller
  * @param {{level: number, eligibility: any, transform: object}[]} suppressors
+ * @param {object} [trace] Optional decisions for a single GM inspection.
  * @returns {ContestResult}
  */
-export function contest(allEmitters, allSuppressors) {
+export function contest(allEmitters, allSuppressors, trace = null) {
   const ambient = 0; // nothing reaching this place
 
+  if (trace) trace.inputs = allEmitters;
   if (!allEmitters.length && !allSuppressors.length) {
     return { B: ambient, baseline: ambient, winner: null, applied: false, negated: [] };
   }
@@ -265,11 +267,18 @@ export function contest(allEmitters, allSuppressors) {
   if (!allSuppressors.length) return { B: baseline, baseline, winner: null, applied: false, negated };
 
   const blocker = strongestBlocker(allSuppressors);
+  if (trace) trace.blocker ??= blocker;
   if (daylightNegates(allEmitters, blocker)) {
     // The failed spells stay suppressed. Removing darkness first would relight them.
     const prevailing = allEmitters.filter((e) => e.kind !== "magical");
     const remaining = allSuppressors.filter((s) => !magicalDarkness(s));
-    const result = contest(prevailing, remaining);
+    if (trace) {
+      for (const e of allEmitters) {
+        if (e.kind !== "magical") continue;
+        trace.excluded.set(e, countsAsDaylight(e) && e.inSpellArea !== false ? "Spent" : "Suppressed");
+      }
+    }
+    const result = contest(prevailing, remaining, trace);
     return { ...result, baseline, negated: allSuppressors.filter(magicalDarkness) };
   }
 
@@ -280,8 +289,14 @@ export function contest(allEmitters, allSuppressors) {
   const over = [];
   const ground = [];
   for (const e of allEmitters) {
-    if (isEligible(e, blocker)) continue;
-    if (e.kind === "magical" && e.inSpellArea === false && magicalDarkness(blocker)) continue;
+    if (isEligible(e, blocker)) {
+      trace?.excluded.set(e, "Suppressed");
+      continue;
+    }
+    if (e.kind === "magical" && e.inSpellArea === false && magicalDarkness(blocker)) {
+      trace?.excluded.set(e, "BeyondSpell");
+      continue;
+    }
     (e.kind === "ambient" ? ground : over).push(e);
   }
 
@@ -295,7 +310,10 @@ export function contest(allEmitters, allSuppressors) {
   let winner = mundaneDarkness(blocker) ? room : blocker;
   if (magicalDarkness(blocker)) {
     // Resolve the prevailing room once. Spells share that same starting point.
-    if (room) base = applyTransform(base, room.transform, room.floor);
+    if (room) {
+      if (trace) trace.room = { source: room, before: base };
+      base = applyTransform(base, room.transform, room.floor);
+    }
     for (const s of allSuppressors) {
       if (s !== blocker && magicalDarkness(s) && compareReductions(s, winner, base) < 0) winner = s;
     }
@@ -308,7 +326,9 @@ export function contest(allEmitters, allSuppressors) {
 
   // Step 3: surviving light stacks over `B0`, a zone-less absolute entry. Skipped with nothing
   // over: `stack` would lift `B0 = 0` to Dark's ceiling.
-  const B = over.length ? stack([{ B: B0 }, ...over]) : B0;
+  const inputs = over.length ? [{ B: B0 }, ...over] : null;
+  if (trace) Object.assign(trace, { base, reduced: B0, inputs: inputs ?? [] });
+  const B = inputs ? stack(inputs) : B0;
 
   return { B, baseline, winner, applied: B < baseline, negated };
 }

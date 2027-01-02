@@ -490,6 +490,21 @@ Token readouts report the level that **most of the token** is in: the highest le
 than half of its sample points (the center and four points halfway to its corners; for a token larger
 than one square, the center of each square it covers and its center). Three of five points lit means lit.
 
+### Explain Lighting
+
+As a GM, open **Explain Lighting** from **Token Controls** or **Lighting Controls**.
+Choose a token to sample its center, or choose **Map point** and enter scene pixel
+coordinates and elevation. Click **Explain** again after moving a light or changing the scene.
+
+The report shows physical light at that one point, before a creature's vision is
+applied. It follows the scene and its regions, identifies which darkness sets the
+opposing spell level and which determines the reduction, and lists the lights
+that reach the point. Equal ceilings are tested together so overlapping sources
+share credit. A covered light or one blocked by a wall never reaches the point.
+
+The report stays on the GM client. The hover tooltip can give a different answer
+because it accounts for the viewer and samples several points across a token.
+
 ## Token Vision
 
 When enabled, a GM's view is restricted to what is visible to the selected token(s). This includes

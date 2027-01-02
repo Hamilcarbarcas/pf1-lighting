@@ -1,3 +1,16 @@
+.pf1-lighting-breakdown .window-content { overflow-y: auto; display: block; }
+.pf1-lighting-breakdown .location:not([hidden]) { display: flex; align-items: end; gap: 0.6rem; margin-bottom: 0.6rem; }
+.pf1-lighting-breakdown label { flex: 1; min-width: 0; }
+.pf1-lighting-breakdown :is(select, input) { width: 100%; margin-top: 0.25rem; }
+.pf1-lighting-breakdown .location button { width: auto; padding-inline: 1rem; }
+.pf1-lighting-breakdown .result { display: flex; justify-content: space-between; padding: 0.65rem;
+  background: var(--color-cool-5-25, #8882); font-size: var(--font-size-16); border-radius: 4px; }
+.pf1-lighting-breakdown h3 { font-size: var(--font-size-16); margin: 1rem 0 0.2rem; }
+.pf1-lighting-breakdown p { line-height: 1.35; }
+.pf1-lighting-breakdown .entry { display: grid; grid-template-columns: 40% 1fr; gap: 0.6rem;
+  padding: 0.45rem 0; border-bottom: 1px solid var(--color-border-light-tertiary, #8885); overflow-wrap: anywhere; }
+.pf1-lighting-breakdown small { display: block; font-size: var(--font-size-12); opacity: 0.8; }
+
 /*
  * The two places this module draws a lighting form: the fieldset injected into the light and
  * token config sheets, and the standalone preset editor.
