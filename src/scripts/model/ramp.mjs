@@ -99,9 +99,10 @@ export function brightnessAt(distance, emission, base = TIER.DARK) {
  * `externalRadius` is folded in as core does (`point-effect-source.mjs:104`).
  *
  * @param {object} source - A PointLightSource
+ * @param {boolean} [hasBand] - A zero-step outer zone has no magical reach.
  * @returns {number|null} Pixels, or `null` with no document to read
  */
-export function baseRadiusOf(source) {
+export function baseRadiusOf(source, hasBand = true) {
   // AmbientLight keeps light config on `config`, TokenDocument on `light`.
   const doc = source?.object?.document;
   const config = doc?.config ?? doc?.light;
@@ -109,9 +110,16 @@ export function baseRadiusOf(source) {
   if (!config || !(d?.distance > 0)) return null;
 
   const scale = d.size / d.distance;
-  const dim = Math.abs(Number(config.dim) || 0) * scale;
-  const bright = Math.abs(Number(config.bright) || 0) * scale;
-  return Math.max(dim, bright, source.data?.externalRadius ?? 0);
+  // Token light distances start at the occupied edge. Foundry adds externalRadius
+  // in Token.getLightRadius before PF1 multiplies an observer's perceived radius.
+  const authored = value => {
+    const units = Math.abs(Number(value) || 0);
+    return doc.documentName === "Token" && source.object.getLightRadius
+      ? source.object.getLightRadius(units) : units * scale;
+  };
+  const dim = authored(config.dim);
+  const bright = authored(config.bright);
+  return Math.max(hasBand ? dim : 0, bright, source.data?.externalRadius ?? 0);
 }
 
 /**

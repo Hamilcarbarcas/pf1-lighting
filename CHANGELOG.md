@@ -7,6 +7,12 @@
   release body. If no matching section exists, the release fails.
 -->
 
+## [Unreleased]
+
+### Fixed
+- Daylight restores the prevailing light when no other light spell penetrates magical darkness.
+- Overlapping darkness spells use the highest spell level to block light and the darkest individual reduction to determine brightness.
+
 ## [0.3.2] - 2026-12-31
 
 ### Added

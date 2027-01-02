@@ -14,13 +14,12 @@
  */
 
 import * as companion from "./companion.mjs";
-import * as socket from "../socket.mjs";
 import { HUD_ID } from "../ui/token-hud.mjs";
 
 /** How long a doused light waits for its item to turn up elsewhere. */
 const WINDOW_MS = 5000;
 
-/** name → { record, sourceActorUuid, at } */
+/** name → { transfer, sourceActorUuid, at }. The arrival may precede the queued removal. */
 const pending = new Map();
 
 const isActiveGM = () => !!game.users?.activeGM?.isSelf;
@@ -52,8 +51,9 @@ async function onDeleteItem(item) {
   if (!isActiveGM() || !item?.actor) return;
   const found = litBy(item.actor, item.id);
   if (!found) return;
-  pending.set(item.name, { record: found.record, sourceActorUuid: item.actor.uuid, at: Date.now() });
-  await socket.request("clear", { anchorUuid: found.anchor.uuid, id: found.record.id });
+  const transfer = companion.takeItem(found.anchor, found.record);
+  pending.set(item.name, { transfer, sourceActorUuid: item.actor.uuid, at: Date.now() });
+  await transfer;
 }
 
 async function onArrive(item) {
@@ -71,15 +71,11 @@ async function onArrive(item) {
   if (!anchor || companion.list(anchor).some((r) => r.id === HUD_ID)) return;
   pending.delete(item.name);
 
-  const { record } = entry;
-  await companion.apply(anchor, {
-    id: HUD_ID,
-    preset: record.preset ?? undefined,
-    label: record.label,
-    light: record.light,
-    config: record.config,
-    litAt: record.litAt,
-    expires: record.expires,
+  const record = await entry.transfer;
+  if (!record) return;
+  await companion.receiveItem(anchor, {
+    ...record,
+    docId: foundry.utils.randomID(),
     fuel: record.fuel ? { ...record.fuel, itemId: item.id } : undefined,
     item: item.id,
   });

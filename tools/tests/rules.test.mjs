@@ -1,12 +1,9 @@
 // Light levels, and light against darkness, as the README and the PF1 rules give them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openWorld } from "../../../../tools/test-kit/world.mjs";
-
-await openWorld("pf1-lighting");
 const src = "../../src/scripts/model";
 const { TIER, activationRange, darknessBand, resolveTier, stepTier, tierCeiling, tierFromDarkness, tierOf } = await import(`${src}/tiers.mjs`);
-const { castsUmbra, contest, extinguishes } = await import(`${src}/contest.mjs`);
+const { castsUmbra, contest } = await import(`${src}/contest.mjs`);
 const { contributionAt } = await import(`${src}/ramp.mjs`);
 const { BUILT_IN, CUSTOM, newKey } = await import(`${src}/presets.mjs`);
 const { SUPERNATURAL_DARK, DARK, DIM, NORMAL, BRIGHT } = TIER;
@@ -71,22 +68,33 @@ test("magical light of a higher level shines over the darkened ground", () => {
   assert.equal(level(DIM, [lit("torch"), { ...lit("continualFlame", 30), level: 3 }], [dark("darkness")]), DIM);
 });
 
-test("darknesses don't add up: the highest level decides", () => {
+test("overlapping darkness uses the darkest independent reduction", () => {
   assert.equal(level(BRIGHT, [], [dark("darkness"), dark("darkness")]), NORMAL);
   assert.equal(level(BRIGHT, [], [dark("darkness"), dark("deeperDarkness")]), DIM);
   assert.equal(level(BRIGHT, [], [dark("deeperDarkness"), dark("darkness")]), DIM);
+  const fourth = dark("darkness", { level: 4 });
+  const deep = dark("deeperDarkness");
+  for (const spells of [[fourth, deep], [deep, fourth]]) {
+    assert.equal(level(BRIGHT, [], spells), DIM);
+    assert.equal(level(DARK, [{ ...lit("continualFlame"), level: 4 }], spells), SUPERNATURAL_DARK);
+    assert.equal(level(DARK, [{ ...lit("continualFlame"), level: 5 }], spells), NORMAL);
+  }
 });
 
 test("daylight and a darkness of its level or lower cancel each other", () => {
   for (const spell of ["darkness", "deeperDarkness"]) {
     assert.equal(level(DIM, [lit("daylight")], [dark(spell)]), DIM, spell);
-    // Other lights there work as if neither had been cast.
+    // Mundane light returns. Spells that failed to penetrate stay suppressed.
     assert.equal(level(DARK, [lit("daylight"), lit("torch")], [dark(spell)]), NORMAL, spell);
+    assert.equal(level(DARK, [lit("daylight"), lit("light")], [dark(spell)]), DARK, spell);
   }
 });
 
-test("a darkness above daylight's level puts it out", () => {
-  assert.equal(level(DIM, [lit("daylight")], [dark("deeperDarkness", { level: 4 })]), SUPERNATURAL_DARK);
+test("Daylight restores prevailing light even against higher-level darkness if no other spell penetrates", () => {
+  const deep = dark("deeperDarkness", { level: 4 });
+  assert.equal(level(DIM, [], [deep]), SUPERNATURAL_DARK);
+  assert.equal(level(DIM, [lit("daylight")], [deep]), DIM);
+  assert.equal(level(DIM, [lit("daylight"), { ...lit("continualFlame"), level: 5 }], [deep]), NORMAL);
 });
 
 test("non-magical darkness dims the scene, puts out no light, and casts no umbra", () => {
@@ -97,12 +105,11 @@ test("non-magical darkness dims the scene, puts out no light, and casts no umbra
   assert.equal(castsUmbra(dark("darkness")), true);
 });
 
-test("a source inside a darkness goes out unless it is stronger or cancels it", () => {
-  const out = (light, spell) => extinguishes(dark(spell), BUILT_IN[light].config);
-  assert.equal(out("torch", "darkness"), true);
-  assert.equal(out("continualFlame", "darkness"), true);
-  assert.equal(out("daylight", "darkness"), false);
-  assert.equal(out("daylight", "deeperDarkness"), false);
+test("a penetrating spell keeps the reduction in force inside Daylight", () => {
+  const band = { ...lit("continualFlame", 30), level: 4 };
+  const lights = [lit("daylight"), lit("torch"), lit("continualFlame"), band];
+  assert.equal(level(NORMAL, lights, [dark("deeperDarkness")]), DIM);
+  assert.equal(level(NORMAL, lights), BRIGHT);
 });
 
 test("Set level to: brings brighter ground down to the level", () => {

@@ -86,6 +86,7 @@ class EffectsWindow extends foundry.applications.api.ApplicationV2 {
     },
     position: { width: 720, height: "auto" },
     actions: {
+      cover: EffectsWindow.#onCover,
       clearOne: EffectsWindow.#onClearOne,
       clearOrphans: EffectsWindow.#onClearOrphans,
       panTo: EffectsWindow.#onPanTo,
@@ -124,6 +125,7 @@ class EffectsWindow extends foundry.applications.api.ApplicationV2 {
 
   /** @override */
   async _renderHTML() {
+    if (!game.user.isGM) return "";
     const rows = await this.#rows();
     const orphans = rows.filter((row) => row.orphan).length;
 
@@ -141,12 +143,17 @@ ${this.#footer(0)}`;
         <a data-action="panTo" data-anchor="${esc(doc.uuid)}"
            data-tooltip="${esc(t("Effects.PanTo"))}">${esc(doc.name ?? doc.documentName)}</a>
       </td>
-      <td>${esc(record.label ?? "")}</td>
+      <td>${esc(record.label ?? "")}${record.covered ? ` <strong>(${esc(t("Effects.Covered"))})</strong>` : ""}</td>
       <td>${esc(record.preset ? presetLabel(record.preset) : "—")}</td>
       <td>${sourceCell(record, owner)}</td>
       <td>${fuelCell(record, worldTime)}</td>
       <td>${expiryCell(record, worldTime)}</td>
       <td class="pf1-lighting-effects-controls">
+        ${orphan || (Number.isFinite(record.expires) && record.expires <= worldTime) || !companion.hasSupply(doc, record) ? "" : `<a data-action="cover"
+           data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}" data-key="${esc(record.docId)}"
+           data-covered="${!record.covered}" aria-label="${esc(t(record.covered ? "Effects.Uncover" : "Effects.Cover"))}"
+           data-tooltip="${esc(t(record.covered ? "Effects.Uncover" : "Effects.Cover"))}">
+           <i class="fa-solid fa-eye${record.covered ? "" : "-slash"}"></i></a>`}
         <a data-action="clearOne" data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}"
            data-tooltip="${esc(t("Effects.Clear"))}"><i class="fa-solid fa-xmark"></i></a>
       </td>
@@ -222,6 +229,19 @@ ${this.#footer(orphans)}`;
     object.control?.({ releaseOthers: true });
   }
 
+  static async #onCover(event, target) {
+    if (!game.user.isGM) return;
+    const { anchor, record, key, covered } = target.dataset;
+    try {
+      if (!await companion.setCovered(anchor, record, key, covered === "true")) {
+        ui.notifications.warn(t("Effects.Unavailable"));
+      }
+    } catch {
+      ui.notifications.warn(t("Effects.Unavailable"));
+    }
+    this.render();
+  }
+
   static async #onClearOne(event, target) {
     const { anchor, record } = target.dataset;
     const doc = await fromUuid(anchor);
@@ -254,6 +274,7 @@ ${this.#footer(orphans)}`;
 let instance = null;
 
 export function open() {
+  if (!game.user.isGM) return;
   instance ??= new EffectsWindow();
   return instance.rendered ? instance.close() : instance.render({ force: true });
 }

@@ -21,9 +21,8 @@ export { ELIGIBILITY_PRESETS, contest } from "./contest.mjs";
  * @property {number} baselineTier - The tier that `baseline` falls in
  * @property {object[]} emitters - Those reaching the point, with their contributions
  * @property {object[]} suppressors - Those covering the point
- * @property {object|null} winner - The strongest suppressor present, if any
- * @property {boolean} applied - Whether that suppressor changed the outcome. A darkness
- *   over a daylight is present but ineligible, so `winner` is set and `applied` false.
+ * @property {object|null} winner - The source determining the darkness tier, if any
+ * @property {boolean} applied - Whether the remaining darkness changed the result.
  * @property {object[]} negated - Suppressors struck out by a *daylight*-style canceller
  */
 
@@ -79,12 +78,12 @@ export function evaluate(point, { roof = null } = {}) {
   const tier = lifted ? TIER.NORMAL : resolved;
 
   return {
-    // `lifted` implies no `winner`, so `baseline` follows `B`.
+    // The unsuppressed baseline can include a brighter Daylight that was spent here.
     B: lifted ? tierCeiling(TIER.NORMAL) : B,
     tier,
     tierName: TIER_NAME[tier],
-    baseline: lifted ? tierCeiling(TIER.NORMAL) : baseline,
-    baselineTier: lifted ? TIER.NORMAL : tierOf(baseline),
+    baseline: lifted ? Math.max(baseline, tierCeiling(TIER.NORMAL)) : baseline,
+    baselineTier: lifted ? Math.max(TIER.NORMAL, tierOf(baseline)) : tierOf(baseline),
     emitters,
     suppressors,
     winner,

@@ -202,50 +202,38 @@ export async function burn(worldTime = game.time?.worldTime ?? 0) {
   const report = { charged: 0, extinguished: 0 };
   if (!isWriter()) return report;
 
-  const mode = consumptionMode();
-
   for (const scene of game.scenes ?? []) {
     for (const doc of scene.tokens ?? []) {
-      const actor = doc.actor;
-      if (!actor) continue;
-
+      if (!doc.actor) continue;
       for (const record of companionList(doc)) {
         if (!record.fuel?.item || !(record.fuel.hours > 0)) continue;
-        // The light item, which holds `carried`; by id, so a rename cannot lose it.
-        const item = actor.items.get(record.fuel.itemId);
-        const result = owedBy(record, item, actor, worldTime);
-        if (!result.owed) continue;
-
-        // `consumed` still advances, so turning consumption on later bills from that moment.
-        if (mode === "ignore") {
-          await socket.request("apply", {
-            anchorUuid: doc.uuid,
-            record: { ...record, fuel: { ...record.fuel, consumed: (record.fuel.consumed ?? 0) + result.owed } },
-          });
-          continue;
-        }
-
-        if (mode !== "announce") await spend(actor, record.fuel.item, result.affordable);
-        announce(actor, record, result, mode);
-        report.charged += result.affordable;
-
-        // *Announce only* takes nothing, so nothing runs out.
-        if (result.dry && mode !== "announce") {
-          // Out of fuel: the effect ends and `carried` resets.
-          await item?.unsetFlag?.(MODULE_ID, BURN_FLAG);
-          await socket.request("clear", { anchorUuid: doc.uuid, id: record.id });
-          report.extinguished++;
-        } else {
-          // Advances in every mode, so nothing is announced twice.
-          await socket.request("apply", {
-            anchorUuid: doc.uuid,
-            record: { ...record, fuel: { ...record.fuel, consumed: (record.fuel.consumed ?? 0) + result.affordable } },
-          });
-        }
+        const result = await socket.request("bill", {
+          anchorUuid: doc.uuid, id: record.id, docId: record.docId, worldTime,
+        });
+        if (!result) continue;
+        report.charged += result.charged;
+        report.extinguished += Number(result.dry);
       }
     }
   }
   return report;
+}
+
+/** Called inside the same writer queue as cover and removal, using the current record. */
+export async function chargeFuel(actor, record, worldTime) {
+  if (!actor || !record.fuel?.item) return null;
+  const item = actor.items.get(record.fuel.itemId);
+  const result = owedBy(record, item, actor, worldTime);
+  if (!result.owed) return null;
+  const mode = consumptionMode();
+  const consumed = record.fuel.consumed ?? 0;
+  if (mode === "ignore") return { charged: 0, dry: false, consumed: consumed + result.owed };
+
+  if (mode !== "announce") await spend(actor, record.fuel.item, result.affordable);
+  announce(actor, record, result, mode);
+  const dry = result.dry && mode !== "announce";
+  if (dry) await item?.unsetFlag?.(MODULE_ID, BURN_FLAG);
+  return { charged: result.affordable, dry, consumed: consumed + result.affordable };
 }
 
 /** Read through `model/companion.mjs` without importing it. */
@@ -254,6 +242,12 @@ let companionList = () => [];
 /** Injected in `module.mjs`, the seam `suppression.setVisionModel` established. */
 export function setRecordReader(fn) {
   companionList = fn;
+}
+
+/** Recheck fuel before restoring a dormant light, even if billing is still pending. */
+export function exhausted(record, actor) {
+  if (!record.fuel?.item || !actor || !["both", "consume"].includes(consumptionMode())) return false;
+  return owedBy(record, actor.items.get(record.fuel.itemId), actor, game.time?.worldTime ?? 0).dry;
 }
 
 const consumptionMode = () => {

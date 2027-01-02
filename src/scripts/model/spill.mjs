@@ -31,21 +31,25 @@ import { MODULE_ID, passesLight, spillStepsOver } from "../constants.mjs";
 import { edgeBounds } from "../heights.mjs";
 import {
   CLIPPER_SCALE,
+  shapeVersion,
   containsPoint,
   fromClipperPaths,
   toClipperPath,
   union,
 } from "../geometry.mjs";
 import { TIER, TIER_NAME, resolveTier, tierCeiling, tierFromDarkness } from "./tiers.mjs";
-import { contest } from "./contest.mjs";
+import { contest, daylightNegates, magicalDarkness, strongestBlocker } from "./contest.mjs";
 import {
   ambientTier as sceneAmbientTier,
+  activeEmitters,
+  suppressors,
   emittersAt,
   suppressorsAt,
   version as registryVersion,
 } from "./registry.mjs";
 import * as areas from "./areas.mjs";
 import * as geodesic from "./geodesic.mjs";
+import * as sunken from "./sunken.mjs";
 
 const SCALE = CLIPPER_SCALE;
 
@@ -204,12 +208,15 @@ function spillTierAt(point, sceneTier) {
   const tier = roomTier(point, sceneTier);
 
   // Flattened as `evaluate()` does, so the contest sees the config fields.
-  const ambientOnly = emittersAt(point)
-    .filter(({ entry }) => entry?.isGlobal)
-    .map(({ entry, ...rest }) => ({ ...entry, entry, ...rest, tier, B: tierCeiling(tier) }));
+  const reaching = emittersAt(point).map(({ entry, ...rest }) => ({ ...entry, ...rest }));
+  const ambientOnly = reaching.filter((e) => e.isGlobal).map((e) => ({ ...e, tier, B: tierCeiling(tier) }));
 
   if (!ambientOnly.length) return null;
-  const { B, applied, winner } = contest(ambientOnly, suppressorsAt(point));
+  let darkness = suppressorsAt(point);
+  if (darkness.length && daylightNegates(reaching, strongestBlocker(darkness))) {
+    darkness = darkness.filter((s) => !magicalDarkness(s));
+  }
+  const { B, applied, winner } = contest(ambientOnly, darkness);
   return resolveTier(B, { suppressed: applied, floor: winner?.floor });
 }
 
@@ -568,7 +575,7 @@ export function rebuild() {
   const sceneTier = sceneAmbientTier();
 
   // Nothing this depends on has moved.
-  const signature = `${geometryEpoch}:${registryVersion()}:${sceneTier}`;
+  const signature = `${geometryEpoch}:${registryVersion()}:${sceneTier}:${oppositionGeometry()}`;
   if (signature === lastSignature && cache.length) {
     dirty = false;
     return lastStats;
@@ -614,6 +621,21 @@ export function rebuild() {
 /*  The darkness animation                      */
 /* -------------------------------------------- */
 
+// Moving sources retain their registry entries. Compare shape contents so a
+// renderer reinitialization with the same points cannot cause a repaint loop.
+export function oppositionGeometry() {
+  const dark = suppressors();
+  if (!dark.length) return "";
+  const parts = dark.map(s => shapeVersion(s.source));
+  // An aperture probe may land on a pit floor even when no sweep changed.
+  parts.push(sunken.version());
+  for (const e of activeEmitters()) {
+    if (e.kind === "magical") parts.push(shapeVersion(e.source), e.source.x, e.source.y, e.source.elevation ?? 0);
+  }
+  return parts.join(",");
+}
+
+let lastOpposition = "";
 /** @type {(() => void)|null} Detach for the current canvas's darkness listener. */
 let detachDarkness = null;
 
@@ -728,6 +750,13 @@ export function registerHooks() {
 
   // A darkness over a window changes what spills through it.
   Hooks.on("initializeLightSources", tiers);
+  Hooks.on("lightingRefresh", () => {
+    if (!canvas.ready || !isEnabled()) return;
+    const next = oppositionGeometry();
+    if (next === lastOpposition) return;
+    lastOpposition = next;
+    tiers();
+  });
   Hooks.on("updateScene", (_doc, changed) => {
     if ("environment" in changed || "darkness" in changed || "grid" in changed) tiers();
   });
@@ -740,6 +769,7 @@ export function registerHooks() {
     unwatchDarkness();
     cache = [];
     lastSignature = null;
+    lastOpposition = "";
     dirty = true;
   });
 

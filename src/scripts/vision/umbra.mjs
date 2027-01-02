@@ -60,7 +60,7 @@ import { stats as edgeStats } from "./umbra-edges.mjs";
  */
 function umbraTiersPresent() {
   const ranks = new Set();
-  for (const cell of field.get().cells) {
+  for (const cell of field.get().shadowCells) {
     // `dark` only (§4.1.1a).
     if (cell.kind !== "dark") continue;
     if (!cell.suppressor || !castsUmbra(cell.suppressor)) continue;
@@ -117,7 +117,7 @@ function standingIn(origin, losPath) {
   // Usually one cell, but `dark` cells split per domain and annulus: take the darkest, not the first.
   const under = [];
   let darkest = null;
-  for (const cell of field.get().cells) {
+  for (const cell of field.get().shadowCells) {
     if (cell.kind !== "dark") continue;
     if (!cell.suppressor || !castsUmbra(cell.suppressor)) continue;
     if (umbraRank(cell.tier) <= 0) continue;

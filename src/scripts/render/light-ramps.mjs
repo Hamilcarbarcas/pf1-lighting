@@ -25,7 +25,7 @@ import {
   toClipperPath,
 } from "../geometry.mjs";
 import { flag } from "../settings-cache.mjs";
-import { TIER, darknessTable, stepTier } from "../model/tiers.mjs";
+import { TIER, darknessTable, raiseTier } from "../model/tiers.mjs";
 import { lowLightAmbient } from "../model/registry.mjs";
 import { LIGHT_SORT } from "./darkness-shaders.mjs";
 import * as fieldBlur from "./texture-blur.mjs";
@@ -90,7 +90,7 @@ export function levelAtRadius(r, zones) {
  * `source.radius` and `source.ratio`, as the shader uses them. Never below the ground: a light may
  * not darken (§3.2.1). `own` takes the radii from the emission: sunken ground's are shorter (§3.6.1).
  */
-function zonesFor(source, emission, base, own = false) {
+function zonesFor(source, emission, base, physical, own = false) {
   const outer = own ? emission.outer : source.radius;
   if (!(outer > 0)) return null;
   const inner = own ? emission.inner : outer * (source.ratio ?? 0);
@@ -100,7 +100,7 @@ function zonesFor(source, emission, base, own = false) {
 
   const bandTier = Math.max(
     base,
-    Math.min(stepTier(base, emission.steps ?? 1), emission.cap ?? emission.tier)
+    raiseTier(physical, emission.steps ?? 1, emission.cap ?? emission.tier)
   );
 
   return [
@@ -286,7 +286,7 @@ export function rampFor(cell, base) {
   const emission = cell.emission ?? cell.emitter?.emission;
   if (!source || !emission) return reject("no source or emission");
 
-  const zones = zonesFor(source, emission, base, cell.kind === "reduced");
+  const zones = zonesFor(source, emission, base, cell.base ?? base, cell.kind === "reduced");
   if (!zones) return reject("radius is zero");
 
   // Every zone resolved to the ground it stands on: a torch at noon.
@@ -342,8 +342,8 @@ export function rampFor(cell, base) {
     levels: new Float32Array(out.levels),
     indices: new Uint32Array(out.indices),
     bounds: new PIXI.Rectangle(bounds.x, bounds.y, bounds.width, bounds.height),
-    // A point query answers from the light's own polygon.
-    outline: [cell.kind === "reduced" ? cell.polygon : shape],
+    // Region queries must exclude the same cuts as the light mesh.
+    outline: cell.clipped && cell.polygon ? [cell.polygon, ...(cell.holes ?? [])] : [shape],
     // For `ui/cell-overlay.levels` only.
     debug: {
       x: origin.x,
@@ -357,7 +357,7 @@ export function rampFor(cell, base) {
       innerTier: Math.max(emission.tier, base),
       bandTier: Math.max(
         base,
-        Math.min(stepTier(base, emission.steps ?? 1), emission.cap ?? emission.tier)
+        raiseTier(cell.base ?? base, emission.steps ?? 1, emission.cap ?? emission.tier)
       ),
     },
     triangles: out.indices.length / 3,
@@ -392,6 +392,7 @@ function cacheKey(cell, base, shape) {
   const { x, y, elevation, radius, ratio } = cell.emitter.source;
   return [
     base,
+    cell.base,
     e.tier,
     e.steps,
     e.cap,

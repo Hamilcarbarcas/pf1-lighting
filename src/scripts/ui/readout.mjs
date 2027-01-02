@@ -207,6 +207,7 @@ function resync() {
 /** The explanation line. Null when no suppressor changed the answer. */
 function reasonFor(result) {
   if (result.negated?.length) {
+    if (result.winner) return t("Readout.CancelledWithRoom");
     return t(result.negated.length > 1 ? "Readout.CancelledMany" : "Readout.CancelledOne");
   }
   if (!result.winner) return null;
