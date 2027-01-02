@@ -53,10 +53,10 @@ export const GOVERNED = Object.freeze([
 /**
  * Every preset states every appearance field, or none may state any: `applyPreset` writes nothing
  * for an omitted field, so it would persist across a change of preset. Hence {@link NEUTRAL};
- * `color: null` means untinted. `angle` is excluded for the same reason (and §12.8 gives it to the
- * item table).
+ * `color: null` means untinted. The angle is explicit so switching away from a
+ * bullseye lantern also restores a circular light.
  */
-export const APPEARANCE = Object.freeze(["color", "alpha", "attenuation", "animation"]);
+export const APPEARANCE = Object.freeze(["color", "alpha", "attenuation", "animation", "angle"]);
 
 /** No animation, spelled out, so a previous preset's flicker does not persist. */
 const STILL = Object.freeze({ type: null, speed: 5, intensity: 5, reverse: false });
@@ -87,7 +87,7 @@ export const BUILT_IN = Object.freeze({
       cap: TIER.NORMAL,
     },
     // No inner zone: a candle is its one-step band.
-    light: { bright: 0, dim: 5, color: "#ff9329", alpha: 0.22, attenuation: 0.65, animation: flicker(2, 2) },
+    light: { angle: 360, bright: 0, dim: 5, color: "#ff9329", alpha: 0.22, attenuation: 0.65, animation: flicker(2, 2) },
   },
 
   torch: {
@@ -101,7 +101,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 20, dim: 40, color: "#ff9329", alpha: 0.32, attenuation: 0.5, animation: flicker(3, 3) },
+    light: { angle: 360, bright: 20, dim: 40, color: "#ff9329", alpha: 0.32, attenuation: 0.5, animation: flicker(3, 3) },
   },
 
   lampCommon: {
@@ -115,7 +115,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 15, dim: 30, color: "#ffb066", alpha: 0.3, attenuation: 0.5, animation: flicker(1, 1) },
+    light: { angle: 360, bright: 15, dim: 30, color: "#ffb066", alpha: 0.3, attenuation: 0.5, animation: flicker(1, 1) },
   },
 
   lanternBullseye: {
@@ -129,8 +129,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    // Radii only; no `angle` (see `APPEARANCE`). Set Angle by hand after applying.
-    light: { bright: 60, dim: 120, color: "#ffd6a0", alpha: 0.3, attenuation: 0.4, animation: STILL },
+    light: { angle: 90, bright: 60, dim: 120, color: "#ffd6a0", alpha: 0.3, attenuation: 0.4, animation: STILL },
   },
 
   lanternHooded: {
@@ -144,7 +143,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 30, dim: 60, color: "#ffb066", alpha: 0.3, attenuation: 0.5, animation: STILL },
+    light: { angle: 360, bright: 30, dim: 60, color: "#ffb066", alpha: 0.3, attenuation: 0.5, animation: STILL },
   },
 
   sunrod: {
@@ -158,7 +157,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 30, dim: 60, color: "#cfe4ff", alpha: 0.35, attenuation: 0.5, animation: STILL },
+    light: { angle: 360, bright: 30, dim: 60, color: "#cfe4ff", alpha: 0.35, attenuation: 0.5, animation: STILL },
   },
 
   continualFlame: {
@@ -173,7 +172,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 20, dim: 40, color: "#b8d8ff", alpha: 0.35, attenuation: 0.5, animation: flicker(2, 2) },
+    light: { angle: 360, bright: 20, dim: 40, color: "#b8d8ff", alpha: 0.35, attenuation: 0.5, animation: flicker(2, 2) },
   },
 
   light: {
@@ -187,7 +186,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.NORMAL,
     },
-    light: { bright: 20, dim: 40, ...NEUTRAL },
+    light: { angle: 360, bright: 20, dim: 40, ...NEUTRAL },
   },
 
   daylight: {
@@ -202,7 +201,7 @@ export const BUILT_IN = Object.freeze({
       steps: 1,
       cap: TIER.BRIGHT,
     },
-    light: { bright: 60, dim: 120, color: "#fff4e0", alpha: 0.4, attenuation: 0.5, animation: STILL },
+    light: { angle: 360, bright: 60, dim: 120, color: "#fff4e0", alpha: 0.4, attenuation: 0.5, animation: STILL },
   },
 
   darkness: {
@@ -214,7 +213,7 @@ export const BUILT_IN = Object.freeze({
       transform: { op: "reduce", steps: 1 },
       floor: TIER.DARK,
     },
-    light: { bright: 0, dim: 20, ...NEUTRAL },
+    light: { angle: 360, bright: 0, dim: 20, ...NEUTRAL },
   },
 
   deeperDarkness: {
@@ -226,7 +225,7 @@ export const BUILT_IN = Object.freeze({
       transform: { op: "reduce", steps: 2 },
       floor: TIER.SUPERNATURAL_DARK,
     },
-    light: { bright: 0, dim: 60, ...NEUTRAL },
+    light: { angle: 360, bright: 0, dim: 60, ...NEUTRAL },
   },
 });
 

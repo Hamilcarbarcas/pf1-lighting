@@ -287,6 +287,9 @@
     },
     "Effects": {
       "Title": "Light Effects",
+      "Aim": "Aim light",
+      "Follow": "Follow bearer rotation",
+      "AimHint": "Move the pointer to preview direction. Click to confirm. Right-click or press Escape to cancel. The preview shows the full cone before walls.",
       "Cover": "Cover this effect",
       "Uncover": "Uncover this effect",
       "Covered": "Covered",

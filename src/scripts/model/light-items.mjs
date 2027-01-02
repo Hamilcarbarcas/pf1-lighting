@@ -45,7 +45,8 @@ export const BUILT_IN_ITEMS = Object.freeze({
   Candle: { preset: "candle", fuel: { item: "Candle", hours: 1 }, aliases: ["Candles"] },
   Lamp: { preset: "lampCommon", fuel: { item: "Oil (flask)", hours: 6 }, aliases: ["Lamp, common"] },
   "Lantern, hooded": { preset: "lanternHooded", fuel: { item: "Oil (flask)", hours: 6 } },
-  "Lantern, bullseye": { preset: "lanternBullseye", fuel: { item: "Oil (flask)", hours: 6 } },
+  "Lantern, bullseye": { preset: "lanternBullseye", aliases: ["Bullseye lantern"],
+    fuel: { item: "Oil (flask)", hours: 6 } },
   Sunrod: { preset: "sunrod", fuel: { item: "Sunrod", hours: 6 } },
   "Everburning torch": { preset: "continualFlame" },
 });

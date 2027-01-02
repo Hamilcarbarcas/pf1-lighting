@@ -13,7 +13,7 @@
  *
  * ## Operations
  *
- * Owners can request `apply` and `clear`. Cover changes and fuel settlement are GM-only.
+ * Owners can request `apply`, `clear` and `aim`. Cover changes and fuel settlement are GM-only.
  * Item transfers run locally on the writer, in the same queue as the other operations.
  *
  * ## The relay is not an authorization bypass

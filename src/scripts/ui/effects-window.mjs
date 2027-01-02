@@ -9,6 +9,7 @@
  * updates while open.
  */
 
+import { aimControl } from "./aim.mjs";
 import { MODULE_ID } from "../constants.mjs";
 import { t } from "../i18n.mjs";
 import * as companion from "../model/companion.mjs";
@@ -65,6 +66,16 @@ function expiryCell(record, worldTime) {
 /*  The application                             */
 /* -------------------------------------------- */
 
+function aimButtons(doc, record) {
+  if (!companion.canAim(doc, record)) return "";
+  const action = follow => `<a data-action="aim" data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}"
+      data-key="${esc(record.docId)}" data-follow="${follow}"
+      aria-label="${esc(t(follow ? "Effects.Follow" : "Effects.Aim"))}"
+      data-tooltip="${esc(t(follow ? "Effects.Follow" : "Effects.Aim"))}">
+      <i class="fa-solid fa-${follow ? "rotate-left" : "crosshairs"}"></i></a>`;
+  return action(false) + (record.aim == null ? "" : action(true));
+}
+
 class EffectsWindow extends foundry.applications.api.ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "pf1-lighting-effects",
@@ -77,6 +88,7 @@ class EffectsWindow extends foundry.applications.api.ApplicationV2 {
     },
     position: { width: 720, height: "auto" },
     actions: {
+      aim: (event, target) => aimControl(target.dataset),
       cover: EffectsWindow.#onCover,
       clearOne: EffectsWindow.#onClearOne,
       clearOrphans: EffectsWindow.#onClearOrphans,
@@ -140,6 +152,7 @@ ${this.#footer(0)}`;
       <td>${fuelCell(record, worldTime)}</td>
       <td>${expiryCell(record, worldTime)}</td>
       <td class="pf1-lighting-effects-controls">
+        ${orphan ? "" : aimButtons(doc, record)}
         ${orphan || (Number.isFinite(record.expires) && record.expires <= worldTime) || !companion.hasSupply(doc, record) ? "" : `<a data-action="cover"
            data-anchor="${esc(doc.uuid)}" data-record="${esc(record.id)}" data-key="${esc(record.docId)}"
            data-covered="${!record.covered}" aria-label="${esc(t(record.covered ? "Effects.Uncover" : "Effects.Cover"))}"

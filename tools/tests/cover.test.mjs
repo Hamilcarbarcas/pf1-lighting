@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as companion from "../../src/scripts/model/companion.mjs";
 import * as carry from "../../src/scripts/model/carry.mjs";
 import * as fuel from "../../src/scripts/model/light-items.mjs";
+import { applyPreset, BUILT_IN } from "../../src/scripts/model/presets.mjs";
 import * as socket from "../../src/scripts/socket.mjs";
 
 const gm = { id: "gm", isGM: true, isSelf: true };
@@ -445,4 +446,207 @@ test("announce only reports each flask and never puts the light out", async () =
   at(6);
   assert.deepEqual(await fuel.burn(), { charged: 1, extinguished: 0 });
   assert.equal(record(doc, "hud").fuel.consumed, 2);
+});
+
+test("both the PF1 compendium bullseye name and the original alias resolve to a cone", () => {
+  setup();
+  for (const name of ["Bullseye lantern", "Lantern, bullseye"]) {
+    assert.equal(fuel.resolve({ name }).preset, "lanternBullseye");
+  }
+  assert.equal(fuel.resolve({ name: "Bullseye" }), null);
+});
+
+test("only an authorized cone can lock a map bearing, move, reload, and unlock at zero", async () => {
+  const { doc, active } = setup();
+  doc.rotation = 180;
+  await companion.apply(doc, { id: "beam", preset: "lanternBullseye", expires: 250 });
+  await companion.apply(doc, { id: "round", preset: "torch" });
+  const [beam, round] = companion.list(doc);
+  const aim = angle => companion.aim(doc.uuid, beam.id, beam.docId, angle);
+  assert.equal(beam.light.angle, 90);
+  assert.equal(round.light.angle, 360);
+  assert.equal(applyPreset("lanternBullseye")["config.angle"], 90);
+  assert.equal(applyPreset("torch")["config.angle"], 360);
+  const saved = { ...BUILT_IN.lanternBullseye, light: { angle: 55 } };
+  game.settings.get = () => ({ lanternBullseye: saved });
+  assert.equal(applyPreset("lanternBullseye")["config.angle"], 55);
+  game.user = { id: "absent" };
+  assert.equal(await aim(30), false);
+  game.user = users.get("owner");
+  assert.equal(await companion.aim(doc.uuid, round.id, round.docId, 0), false);
+  assert.equal(await companion.aim(doc.uuid, beam.id, "stale", 0), false);
+  for (const value of [-1, 360, NaN, "45"]) assert.equal(await aim(value), false);
+  companion.sync();
+  assert.equal(active.get(beam.docId).rotation, 180);
+  assert.ok(await aim(0));
+  companion.sync();
+  assert.equal(active.get(beam.docId).rotation, 0);
+  assert.equal(doc.rotation, 180);
+  assert.deepEqual(record(doc, "beam"), { ...beam, aim: 0 });
+  doc.x = 110;
+  doc.rotation = 90;
+  companion.moved(doc);
+  assert.equal(active.get(beam.docId).x, 110);
+  assert.equal(active.get(beam.docId).rotation, 0);
+  assert.equal(active.get(round.docId).rotation, 90);
+  assert.deepEqual(record(doc, "round"), round);
+  companion.teardown();
+  companion.sync();
+  assert.equal(active.get(beam.docId).rotation, 0);
+  assert.ok(await aim(null));
+  companion.sync();
+  assert.equal(active.get(beam.docId).rotation, 90);
+  doc.hidden = true;
+  assert.equal(await aim(260), false);
+});
+
+const pointBeam = (doc, r, degrees) => companion.aim(doc.uuid, r.id, r.docId, degrees);
+
+test("aim, cover and handoff keep the oil, duration and other lights intact", async () => {
+  const { doc, token } = setup("consume");
+  const receiver = token("receiver");
+  const item = lantern(doc, "first", 1);
+  item.name = "Bullseye lantern";
+  await light(doc, item, { preset: "lanternBullseye", expires: 100 + 8 * HOUR });
+  await companion.apply(doc, { id: "other", preset: "candle" });
+  const beam = record(doc, "hud");
+  const other = record(doc, "other");
+  assert.equal(item.oil.system.quantity, 0);
+  at(2);
+  const before = structuredClone(item.flags.burn);
+  game.user = users.get("owner");
+  assert.ok(await pointBeam(doc, beam, 270));
+  assert.deepEqual(record(doc, "hud"), { ...beam, aim: 270 });
+  assert.deepEqual(item.flags.burn, before);
+  game.user = gm;
+  assert.ok(await cover(doc, beam));
+  game.user = users.get("owner");
+  assert.equal(await pointBeam(doc, beam, 30), false);
+  game.user = gm;
+  assert.ok(await cover(doc, beam, false));
+  assert.equal(record(doc, "hud").aim, 270);
+  doc.actor.items.shift();
+  hooks.deleteItem(item);
+  await tick();
+  const arrived = lantern(receiver, "second", null, { ...item.flags.burn });
+  arrived.name = item.name;
+  hooks.createItem(arrived);
+  await tick();
+  const passed = record(receiver, "hud");
+  assert.notEqual(passed.docId, beam.docId);
+  assert.equal(passed.fuel.itemId, arrived.id);
+  assert.equal(passed.aim, 270);
+  assert.equal(passed.litAt, beam.litAt);
+  assert.equal(passed.expires, beam.expires);
+  assert.equal(fuel.fuelOf(arrived).left, 4 * HOUR);
+  assert.deepEqual(companion.list(doc), [other]);
+  assert.equal(await pointBeam(doc, beam, 0), false);
+  assert.equal(await pointBeam(receiver, beam, 0), false);
+  assert.ok(await pointBeam(receiver, passed, null));
+  assert.equal(record(receiver, "hud").aim, undefined);
+  at(6);
+  assert.equal(await pointBeam(receiver, passed, 90), false);
+  assert.equal((await fuel.burn()).extinguished, 1);
+});
+
+test("refresh keeps a bearing for the same item only and rejects stale controls", async () => {
+  const { doc } = setup();
+  const a = lantern(doc, "a"), b = lantern(doc, "b");
+  const cone = { preset: "lanternBullseye" };
+  await light(doc, a, cone);
+  const first = record(doc, "hud");
+  assert.ok(await pointBeam(doc, first, 0));
+  await light(doc, a, cone);
+  const refreshed = record(doc, "hud");
+  assert.equal(refreshed.aim, 0);
+  assert.equal(await pointBeam(doc, first, 40), false);
+  await light(doc, b, cone);
+  assert.equal(record(doc, "hud").aim, undefined);
+  assert.equal(await pointBeam(doc, refreshed, 20), false);
+  assert.ok(await pointBeam(doc, record(doc, "hud"), 45));
+  await light(doc, b);
+  assert.equal(record(doc, "hud").aim, undefined);
+});
+
+test("custom cones can aim, stale, orphaned and expired effects cannot", async () => {
+  const { doc, docs } = setup();
+  const buff = { documentName: "Item", type: "buff", system: { active: true } };
+  docs.set("source", buff);
+  const effect = { id: "cone", source: "source", light: { angle: 35, bright: 10 }, expires: 120 };
+  await companion.apply(doc, effect);
+  const beam = record(doc, "cone");
+  assert.ok(await pointBeam(doc, beam, 82));
+  await companion.apply(doc, { ...effect, label: "Renewed" });
+  const current = record(doc, "cone");
+  assert.equal(current.aim, 82);
+  assert.equal(await pointBeam(doc, beam, 10), false);
+  buff.system.active = false;
+  assert.equal(await pointBeam(doc, current, 30), false);
+  docs.delete("source");
+  assert.equal(await pointBeam(doc, current, 40), false);
+  docs.set("source", buff);
+  buff.system.active = true;
+  game.time.worldTime = 120;
+  assert.equal(await pointBeam(doc, current, 50), false);
+  assert.equal(record(doc, "cone").aim, 82);
+});
+
+test("existing circular records and edited tables keep their saved shape and names", async () => {
+  const { doc, active } = setup();
+  const saved = { id: "lamp", docId: "legacy", preset: "lanternBullseye",
+    light: { bright: 60, dim: 120 }, config: {} };
+  doc.flags["pf1-lighting"].effects = [structuredClone(saved)];
+  companion.sync();
+  assert.deepEqual(record(doc, "lamp"), saved);
+  assert.equal(active.get("legacy").config.angle, undefined);
+  assert.equal(await pointBeam(doc, saved, 10), false);
+  const custom = { ...BUILT_IN.lanternBullseye, light: { bright: 10, dim: 25 } };
+  game.settings.get = (_, key) => key === "lightItems" ? { "Old lens": { preset: "lanternBullseye" } }
+    : { lanternBullseye: custom };
+  assert.equal(applyPreset("lanternBullseye")["config.angle"], undefined);
+  assert.equal(fuel.resolve({ name: "Bullseye lantern" }), null);
+  assert.equal(fuel.resolve({ name: "Old lens" }).preset, "lanternBullseye");
+});
+
+test("a turning cone invalidates lighting once and following it restores the next rotation", async () => {
+  const { doc, active } = setup();
+  const updates = [];
+  canvas.perception = { update: options => updates.push(options) };
+  await companion.apply(doc, { id: "east", light: { angle: 45, dim: 25 } });
+  const east = record(doc, "east");
+  companion.sync();
+  updates.length = 0;
+  assert.ok(await pointBeam(doc, east, 270));
+  companion.sync();
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].refreshLighting, true);
+  assert.equal(updates[0].initializeLighting, false);
+  assert.equal(active.get(east.docId).rotation, 270);
+  companion.sync();
+  assert.equal(updates.length, 1);
+  await pointBeam(doc, east, null);
+  companion.sync();
+  doc.rotation = 125;
+  companion.moved(doc);
+  assert.equal(active.get(east.docId).rotation, 125);
+});
+
+test("the GM validates the requester and only the chosen cone changes", async () => {
+  const { doc } = setup();
+  const stranger = { id: "stranger", isGM: false };
+  users.set(stranger.id, stranger);
+  for (const id of ["first", "second"]) await companion.apply(doc, { id, preset: "lanternBullseye" });
+  const [first, second] = companion.list(doc);
+  game.user = stranger;
+  assert.equal(await pointBeam(doc, first, 80), false);
+  game.user = gm;
+  assert.ok(await pointBeam(doc, second, 90));
+  game.user = users.get("owner");
+  assert.ok(await pointBeam(doc, first, 270));
+  assert.equal(record(doc, "first").aim, 270);
+  assert.equal(record(doc, "second").aim, 90);
+  assert.ok(await pointBeam(doc, first, null));
+  assert.deepEqual(record(doc, "first"), first);
+  assert.equal(record(doc, "second").aim, 90);
+  users.delete(stranger.id);
 });

@@ -9,6 +9,7 @@
  */
 
 import { MODULE_ID } from "../constants.mjs";
+import { aimControl } from "./aim.mjs";
 import { t } from "../i18n.mjs";
 import { CUSTOM, presetChoices } from "../model/presets.mjs";
 import * as companion from "../model/companion.mjs";
@@ -70,6 +71,16 @@ function button(lit) {
 </button>`;
 }
 
+function aimRows(doc) {
+  return companion.list(doc).filter(r => companion.canAim(doc, r)).map(r => {
+    const action = follow => `<a class="${MARKER}-choice" data-action="pf1LightingAim"
+      data-anchor="${esc(doc.uuid)}" data-record="${esc(r.id)}" data-key="${esc(r.docId)}" data-follow="${follow}">
+      <i class="fa-solid fa-${follow ? "rotate-left" : "crosshairs"}"></i>
+      <span>${esc(t(follow ? "Effects.Follow" : "Effects.Aim"))} · ${esc(r.label)}</span></a>`;
+    return action(false) + (r.aim == null ? "" : action(true));
+  }).join("");
+}
+
 /** The light sources an actor is carrying. Exhausted entries are shown disabled, not omitted. */
 function carriedRows(actor, current) {
   return lightItems
@@ -120,18 +131,18 @@ function inject(hud, html) {
   const doc = hud.object?.document;
   if (!doc) return;
 
+  // The HUD element is reused between tokens.
+  for (const stale of html.querySelectorAll(`.${MARKER}, .${MARKER}-palette`)) stale.remove();
+
   // Everyone picks from what the actor carries; a GM also gets the full preset list as an override
   // that ignores inventory and fuel (§12.9).
   const isGM = game.user.isGM;
   const carried = lightItems.carriedBy(doc.actor);
   // No button for a player with nothing to light.
-  if (!isGM && !carried.length) return;
+  if (!isGM && !carried.length && !companion.list(doc).some(r => companion.canAim(doc, r))) return;
 
   const column = html.querySelector(".col.left");
   if (!column) return;
-  // The HUD element is reused between tokens.
-  for (const stale of html.querySelectorAll(`.${MARKER}, .${MARKER}-palette`)) stale.remove();
-
   const record = litBy(doc);
 
   const override = isGM
@@ -142,7 +153,11 @@ function inject(hud, html) {
   // One `.palette`, the button's next sibling, swapping contents between the two lists:
   // `astora-mod/hud-overflow` relocates a button together with its next-sibling palette. Handlers
   // are dispatched by `data-action`, so swapped rows need no rebinding.
-  const carriedList = `${override}${carriedRows(doc.actor, record?.fuel?.itemId ?? null)}`;
+  // Lighting or aiming can change the available actions while this HUD stays open.
+  const carriedList = () => {
+    const lit = litBy(doc);
+    return aimRows(doc) + override + carriedRows(doc.actor, lit?.item ?? lit?.fuel?.itemId);
+  };
   const presetList = isGM ? paletteRows(record?.preset ?? null) : "";
 
   column.insertAdjacentHTML(
@@ -152,7 +167,7 @@ function inject(hud, html) {
 
   const buttonEl = column.querySelector(`.${MARKER}`);
   const paletteEl = column.querySelector(`.${MARKER}-palette`);
-  if (paletteEl) paletteEl.innerHTML = carriedList;
+  if (paletteEl) paletteEl.innerHTML = carriedList();
 
   /**
    * Align a panel's top with the button. Core sets only the horizontal position, and the column is
@@ -192,7 +207,7 @@ function inject(hud, html) {
     if (!paletteEl) return;
     // Reopening always starts on the carried list.
     if (visible) {
-      paletteEl.innerHTML = carriedList;
+      paletteEl.innerHTML = carriedList();
       place(paletteEl);
     }
     paletteEl.classList.toggle("active", visible);
@@ -212,6 +227,13 @@ function inject(hud, html) {
     }
     // Either list showing counts as open.
     showPalette(!isOpen());
+  };
+
+  hud.options.actions.pf1LightingAim = (event, target) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showPalette(false);
+    return aimControl((target ?? event.target.closest("[data-key]")).dataset);
   };
 
   hud.options.actions.pf1LightingOverride = (event) => {

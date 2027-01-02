@@ -234,12 +234,17 @@ async function applyOnAnchor({ anchorUuid, record }, senderId) {
   if (old?.covered && sameItem && record.id === "hud" && old.preset === record.preset && !expired(old)) {
     return old.id;
   }
-  // Retain cover on refresh, but never pass it to a different item in the same HUD slot.
+  // Keep cover and aim on refresh, never on a new item using the same HUD slot.
   if (!sender.isGM) delete record.covered;
-  if (old?.covered && !expired(old)) {
+  // Only the aim operation changes a bearing. A new effect follows its bearer.
+  delete record.aim;
+  if (old && !expired(old) && (old.covered || validAim(old.aim))) {
     const sameSource = old.source && old.source === record.source;
     const refresh = old.docId === record.docId || sameSource || (old.configured && record.configured);
-    if (oldItem ? sameItem : refresh) record.covered = true;
+    if (oldItem ? sameItem : refresh) {
+      if (old.covered) record.covered = true;
+      if (directional(record) && validAim(old.aim)) record.aim = old.aim;
+    }
   }
   // The same burn written again keeps its fuel clock; anything else ends the old one and starts anew.
   const fresh = !(sameItem && old.litAt === record.litAt);
@@ -349,6 +354,38 @@ export function setCovered(anchorUuid, id, docId, covered) {
   return socket.request("cover", { anchorUuid, id, docId, covered });
 }
 
+const validAim = value => Number.isFinite(value) && value >= 0 && value < 360;
+function directional(record) {
+  const angle = record.light?.angle;
+  return Number.isFinite(angle) && angle > 0 && angle < 360;
+}
+
+export function canAim(doc, record, user = game.user) {
+  return !!record && directional(record) && !expired(record) && mayModify(doc, user) && hasSupply(doc, record) &&
+    (user.isGM || (!doc.hidden && !record.covered && doc.documentName === "Token"));
+}
+
+export function emissionPoint(doc, record) {
+  const point = anchorPoint(doc);
+  return directional(record) && validAim(record.aim) ? { ...point, rotation: record.aim } : point;
+}
+
+function aimOnAnchor(data, senderId) {
+  if (data.aim !== null && !validAim(data.aim)) return false;
+  return editRecord(data, async (doc, record) => {
+    if (!canAim(doc, record, game.users.get(senderId) ?? null) || !await available(doc, record)) return;
+    if ((record.aim ?? null) === data.aim) return record;
+    const next = { ...record };
+    if (data.aim === null) delete next.aim;
+    else next.aim = data.aim;
+    return next;
+  });
+}
+
+export function aim(anchorUuid, id, docId, aim) {
+  return socket.request("aim", { anchorUuid, id, docId, aim });
+}
+
 async function billOnAnchor(data, senderId) {
   if (!game.users.get(senderId)?.isGM || !Number.isFinite(data.worldTime)) return false;
   let bill;
@@ -363,6 +400,7 @@ async function billOnAnchor(data, senderId) {
 
 export function registerOperations() {
   socket.register("cover", coverOnAnchor);
+  socket.register("aim", aimOnAnchor);
   socket.register("bill", billOnAnchor);
   socket.register("apply", applyOnAnchor);
   socket.register("clear", clearOnAnchor);
@@ -468,7 +506,7 @@ class Companion {
     this.builtFrom = builtFrom(record);
     this.negative = record.light?.negative === true;
 
-    const point = anchorPoint(anchorDoc);
+    const point = emissionPoint(anchorDoc, record);
     this.doc = new CONFIG.AmbientLight.documentClass(
       {
         // Trap 1. Without an id the placeable is a preview and `registry.usable()` drops it.
@@ -533,12 +571,11 @@ class Companion {
    * @returns {boolean} Whether the source was re-initialised
    */
   refresh(anchorDoc, { force = false } = {}) {
-    const point = anchorPoint(anchorDoc);
+    const point = emissionPoint(anchorDoc, this.record);
     const next = {
       x: Math.round(point.x),
       y: Math.round(point.y),
       elevation: point.elevation,
-      // Always the anchor's facing.
       rotation: point.rotation,
     };
 
@@ -633,6 +670,7 @@ export function sync() {
 
   const seen = new Set();
   let membershipChanged = false;
+  let aimChanged = false;
   let touchedDarkness = false;
 
   for (const doc of anchorsOnScene()) {
@@ -648,6 +686,10 @@ export function sync() {
       // Reapplying an effect can change the light itself under the same ids. That rebuilds: merging
       // into the old document would keep fields the new record dropped.
       if (sameIds && existing.builtFrom === builtFrom(record)) {
+        if (existing.record.aim !== record.aim) {
+          aimChanged = true;
+          touchedDarkness ||= existing.negative;
+        }
         existing.record = record;
         existing.refresh(doc, { force: true });
         report.refreshed++;
@@ -689,8 +731,8 @@ export function sync() {
     touchedDarkness ||= companion.negative;
   }
 
-  if (membershipChanged) {
-    reindex();
+  if (membershipChanged) reindex();
+  if (membershipChanged || aimChanged) {
     registry.invalidate();
     perceptionUpdate(touchedDarkness);
   }
