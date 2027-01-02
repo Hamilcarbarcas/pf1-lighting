@@ -146,7 +146,7 @@ function tokenOf(subject) {
  * Elevation is carried but ignored by the model (§3.6); taken anyway so the signature survives
  * §3.6 changing.
  */
-function pointOf(subject) {
+export function pointOf(subject) {
   const token = tokenOf(subject);
   if (token?.center) {
     return {
@@ -223,9 +223,11 @@ function fold(tiers, sample) {
  * Costs a polygon sweep (§9.6): once per die roll, not on a movement hook.
  *
  * @param {Token} token
+ * @param {object} [options]
+ * @param {boolean} [options.quiet] Report unavailable vision without a console error.
  * @returns {{source: object|null, dispose: () => void}}
  */
-function visionSourceFor(token) {
+export function visionSourceFor(token, { quiet = false } = {}) {
   const live = token?.vision;
   if (live) return { source: live, dispose: () => {} };
 
@@ -239,7 +241,7 @@ function visionSourceFor(token) {
     for (const state in blinded) source.blinded[state] = blinded[state];
     source.initialize(token._getVisionSourceData());
   } catch (error) {
-    console.error(`${MODULE_ID} | could not build a vision source for ${token?.name}`, error);
+    if (!quiet) console.error(`${MODULE_ID} | could not build a vision source for ${token?.name}`, error);
     try {
       source?.destroy?.();
     } catch {
@@ -497,7 +499,7 @@ export function perceive(observers, observed, { sample = SAMPLE.MAJORITY, lean =
 }
 
 /** Grid distance between two points in scene units, or `null` when either is missing. */
-function distanceBetween(from, to) {
+export function distanceBetween(from, to) {
   if (!from || !to) return null;
   return (
     canvas?.grid?.measurePath?.([from, to])?.distance ??

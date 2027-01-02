@@ -37,13 +37,14 @@ const reachesRoof = (entry, roof) => (entry.source?.elevation ?? 0) >= roof;
  *
  * @param {{x: number, y: number, elevation?: number}} point - Scene pixel coordinates
  * @param {object} [options]
+ * @param {object} [options.vision] Isolated GM sample with its own low-light radii and ambient lift.
  * @param {number|null} [options.roof] - Elevation of a light-restricting roof drawn over the point.
  *   The answer is then the roof's, as §6.2.12 paints it: the sky, not any ambient area beneath, plus
  *   only the lights and darknesses at or above the roof.
  * @returns {Evaluation}
  */
-export function evaluate(point, { roof = null } = {}) {
-  let reaching = emittersAt(point);
+export function evaluate(point, { roof = null, vision = null } = {}) {
+  let reaching = emittersAt(point, vision);
   let suppressors = suppressorsAt(point);
 
   // A roof is outdoors: global light is re-read without the point (no §10.7 area), the sky.
@@ -73,7 +74,7 @@ export function evaluate(point, { roof = null } = {}) {
   const lifted =
     !winner &&
     resolved === TIER.DIM &&
-    lowLightActive() &&
+    (vision ? vision.liftAmbient === true : lowLightActive()) &&
     ambientTier(roof === null ? point : undefined) === TIER.DIM;
   const tier = lifted ? TIER.NORMAL : resolved;
 

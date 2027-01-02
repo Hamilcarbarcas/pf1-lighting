@@ -360,6 +360,25 @@ Settings on an item override any configuration for said item name in the mod set
 
 The same section appears on **buffs**, and applies whenever the buff is active.
 
+### Test Vision
+
+Open **Test Vision** as a GM from **Token Controls** to keep your selection. The first
+two selected tokens fill the observer and target fields. You can also open the same
+window from **Lighting Controls**. Choose an observer and a target token, or choose
+**Map point** and enter scene pixel coordinates and elevation. **Test now**
+samples the target's center or the point once. Test again after movement. Reopen the
+window to refresh the token list. The test leaves token control, the view and fog alone.
+
+The report separates the scene or area setting, the light reaching the point at the
+original radii, and the illumination for the observer with low-light vision and shadows.
+A scene can be set to Normal while global illumination is off. Darkvision can let a
+creature see a target that is still in darkness.
+
+Read the individual detection modes for sight and other senses. A clear path alone
+cannot guarantee detection. Range, facing and target conditions matter. Map points
+skip token-only checks. The player's view can combine multiple observers, samples
+around a token and vision granted by scene lights.
+
 ### Light Effects Menu
 
 The **lighting controls** section has a new button that opens a list of every light effect on the 

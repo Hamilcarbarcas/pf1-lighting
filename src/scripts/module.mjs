@@ -54,6 +54,7 @@ import * as carry from "./model/carry.mjs";
 import * as buffDriver from "./model/buff-driver.mjs";
 import * as itemDescriptor from "./ui/item-descriptor.mjs";
 import * as lightItemEditor from "./ui/light-item-editor.mjs";
+import * as testVision from "./ui/test-vision.mjs";
 import * as effectsWindow from "./ui/effects-window.mjs";
 import * as visuals from "./ui/visuals.mjs";
 import * as clip from "./render/clip.mjs";
@@ -229,6 +230,7 @@ Hooks.once("init", () => {
   // The management window (§12.10), as a button on the Lighting scene controls. `order: 6.5` places
   // it, after the four tier buttons and before core's reset and clear, in any registration order.
   effectsWindow.registerSceneControls();
+  testVision.registerSceneControls();
   // A region's *shape* changes on `updateRegion` and its *values* on `updateRegionBehavior`,
   // which does not touch the region document, so both.
   areas.registerHooks();
