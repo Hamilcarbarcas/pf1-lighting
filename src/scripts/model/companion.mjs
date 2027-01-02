@@ -230,16 +230,20 @@ async function applyOnAnchor({ anchorUuid, record }, senderId) {
   const old = list(doc).find((r) => r.id === record.id);
   const oldItem = old?.item ?? old?.fuel?.itemId;
   const sameItem = oldItem && oldItem === (record.item ?? record.fuel?.itemId);
-  // Picking the same covered item again must not restart its burn clock.
-  if (old?.covered && sameItem && record.id === "hud" && old.preset === record.preset && !expired(old)) {
+  // Picking the same covered or moved item again must not restart its burn clock.
+  if ((old?.covered || old?.placement) && sameItem && record.id === "hud" && old.preset === record.preset && !expired(old)) {
     return old.id;
   }
-  // Retain cover on refresh, but never pass it to a different item in the same HUD slot.
+  // An ordinary apply cannot set a location or pass it to a replacement in the HUD slot.
   if (!sender.isGM) delete record.covered;
-  if (old?.covered && !expired(old)) {
+  delete record.placement;
+  if (old && !expired(old) && (old.covered || old.placement)) {
     const sameSource = old.source && old.source === record.source;
     const refresh = old.docId === record.docId || sameSource || (old.configured && record.configured);
-    if (oldItem ? sameItem : refresh) record.covered = true;
+    if (oldItem ? sameItem : refresh) {
+      if (old.covered) record.covered = true;
+      if (old.placement) record.placement = old.placement;
+    }
   }
   // The same burn written again keeps its fuel clock; anything else ends the old one and starts anew.
   const fresh = !(sameItem && old.litAt === record.litAt);
@@ -256,7 +260,7 @@ async function applyOnAnchor({ anchorUuid, record }, senderId) {
 
 /** Remove records matching an id, a source uuid, or everything. The relay's `clear` operation. */
 async function clearOnAnchor(
-  { anchorUuid, id = null, source = null, ids = null, all = false },
+  { anchorUuid, id = null, docId = null, source = null, ids = null, all = false },
   senderId
 ) {
   const doc = await fromUuid(anchorUuid);
@@ -265,13 +269,13 @@ async function clearOnAnchor(
   const current = list(doc);
   if (!current.length) return 0;
 
-  // `ids` is the upkeep passes' form (§12.5.2). Ids to drop, never a finished list.
+  // Upkeep names exact instances so a new effect in a reused slot survives.
   const doomed = ids ? new Set(ids) : null;
 
   const next = all
     ? []
     : current.filter(
-        (r) => !((id && r.id === id) || (source && r.source === source) || doomed?.has(r.id))
+        (r) => !((id && r.id === id && (!docId || docId === r.docId)) || (source && r.source === source) || doomed?.has(r.docId))
       );
   if (next.length === current.length) return 0;
   await write(doc, next);
@@ -296,6 +300,19 @@ export function hasSupply(doc, record) {
 
 async function available(doc, record) {
   return !(await orphaned(record)) && !expired(record) && hasSupply(doc, record);
+}
+
+/** A zeroed or deleted item cannot spring back to life if the actor restocks. */
+export async function lostItem(actor, id) {
+  for (const doc of anchorsOf(actor)) {
+    const missing = r => (r.item ?? r.fuel?.itemId) === id;
+    if (!list(doc).some(missing)) continue;
+    await socket.localWrite(doc, async () => {
+      const current = list(doc);
+      const next = current.filter(r => !missing(r));
+      if (next.length !== current.length) await write(doc, next);
+    });
+  }
 }
 
 /** Wait for earlier cover and fuel changes before handing a light to its next bearer. */
@@ -333,6 +350,76 @@ async function editRecord({ anchorUuid, id, docId }, change) {
   return true;
 }
 
+/** The owner stores the record, while a temporary carrier supplies its position. */
+export function carrier(doc, record) {
+  const id = record.placement?.tokenId;
+  return id ? doc.parent?.tokens?.get(id) : doc;
+}
+
+function authorized(doc, user) {
+  return mayModify(doc, user) && (user.isGM || (doc.documentName === "Token" && !doc.hidden &&
+    doc.actor?.testUserPermission?.(user, "OWNER") === true));
+}
+
+export function canMove(doc, record, user = game.user) {
+  if (!record || expired(record) || !authorized(doc, user) || !hasSupply(doc, record)) return false;
+  if (user.isGM) return true; // Can also recover a light whose temporary carrier was deleted.
+  if (record.covered || !authorized(carrier(doc, record), user)) return false;
+  const item = doc.actor?.items?.get(record.item ?? record.fuel?.itemId);
+  if (item?.visible === false || item?.testUserPermission?.(user, "OBSERVER") === false) return false;
+  if (record.source) {
+    try {
+      const owner = fromUuidSync(record.source);
+      if (!owner || owner.visible === false || owner.testUserPermission?.(user, "OBSERVER") !== true) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+export function canAttach(doc, target, user = game.user) {
+  return !!target && target !== doc && !target.hidden && target.documentName === "Token" &&
+    target.parent === doc.parent && authorized(target, user);
+}
+
+/** Keep level, elevation and facing on the writer. Only map coordinates come from the click. */
+export function placementAt(doc, record, point) {
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return null;
+  const x = Math.round(point.x), y = Math.round(point.y);
+  const bounds = doc.parent?.dimensions?.sceneRect;
+  if (!bounds?.contains(point.x, point.y) || !bounds.contains(x, y)) return null;
+  const start = emissionPoint(doc, record);
+  const levels = record.placement?.levels ?? anchorLevels(carrier(doc, record) ?? doc);
+  return { x, y, elevation: start.elevation, rotation: start.rotation, levels };
+}
+
+function moveOnAnchor(data, senderId) {
+  const user = game.users.get(senderId) ?? null;
+  return editRecord(data, async (doc, record) => {
+    if (!await available(doc, record) || !canMove(doc, record, user)) return;
+    const next = { ...record };
+    const target = data.destination;
+    if (target === null) delete next.placement;
+    else if (target && Object.hasOwn(target, "tokenId")) {
+      const token = typeof target.tokenId === "string" && doc.parent.tokens.get(target.tokenId);
+      if (!canAttach(doc, token, user)) return;
+      next.placement = { tokenId: token.id };
+    } else {
+      const location = placementAt(doc, record, target);
+      if (!location) return;
+      next.placement = location;
+    }
+    return next;
+  });
+}
+
+export function move(anchorUuid, id, docId, destination) {
+  return socket.request("move", { anchorUuid, id, docId, destination });
+}
+
+export function emissionPoint(doc, record) {
+  return record.placement?.levels ? record.placement : anchorPoint(carrier(doc, record) ?? doc);
+}
+
 function coverOnAnchor(data, senderId) {
   if (!game.users.get(senderId)?.isGM || typeof data.covered !== "boolean") return false;
   return editRecord(data, async (doc, record) => {
@@ -363,6 +450,7 @@ async function billOnAnchor(data, senderId) {
 
 export function registerOperations() {
   socket.register("cover", coverOnAnchor);
+  socket.register("move", moveOnAnchor);
   socket.register("bill", billOnAnchor);
   socket.register("apply", applyOnAnchor);
   socket.register("clear", clearOnAnchor);
@@ -452,7 +540,7 @@ async function removeWhere(subject, criteria) {
  * The parts of a record its companion's document is built from. {@link Companion#refresh} brings only
  * the position up to date, so a change to either of these needs a new companion.
  */
-const builtFrom = (record) => JSON.stringify([record.light, record.config]);
+const builtFrom = (record) => JSON.stringify([record.light, record.config, record.placement]);
 
 /** One built effect: an unsaved document, an unattached placeable, and a live source, as a unit. */
 class Companion {
@@ -463,12 +551,12 @@ class Companion {
    *   with. It must have the same id and class.
    */
   constructor(anchorDoc, record, source = null) {
-    this.anchorUuid = anchorDoc.uuid;
+    this.anchorUuid = record.placement?.levels ? null : carrier(anchorDoc, record).uuid;
     this.record = record;
     this.builtFrom = builtFrom(record);
     this.negative = record.light?.negative === true;
 
-    const point = anchorPoint(anchorDoc);
+    const point = emissionPoint(anchorDoc, record);
     this.doc = new CONFIG.AmbientLight.documentClass(
       {
         // Trap 1. Without an id the placeable is a preview and `registry.usable()` drops it.
@@ -478,7 +566,7 @@ class Companion {
         elevation: point.elevation,
         rotation: point.rotation,
         // The anchor's level, not `inferLevelFromElevation`'s pick. Empty means every level.
-        levels: anchorLevels(anchorDoc),
+        levels: record.placement?.levels ?? anchorLevels(carrier(anchorDoc, record)),
         walls: true,
         // Never a vision source: it would go into `light.mask` unclipped (`visibility.mjs:542-546`).
         vision: false,
@@ -533,12 +621,11 @@ class Companion {
    * @returns {boolean} Whether the source was re-initialised
    */
   refresh(anchorDoc, { force = false } = {}) {
-    const point = anchorPoint(anchorDoc);
+    const point = emissionPoint(anchorDoc, this.record);
     const next = {
       x: Math.round(point.x),
       y: Math.round(point.y),
       elevation: point.elevation,
-      // Always the anchor's facing.
       rotation: point.rotation,
     };
 
@@ -579,20 +666,28 @@ function anchorLevels(doc) {
 }
 
 /** Is the anchor on a level the canvas shows? Otherwise it emits nothing, as core's lights. */
-function onVisibleLevel(doc) {
+function onVisibleLevel(doc, ids = anchorLevels(doc)) {
   const levels = doc.parent?.levels;
   if (!levels?.size) return true;
-  const ids = anchorLevels(doc);
   if (!ids.length) return true;
   return ids.some((id) => levels.get(id)?.isVisible);
 }
 
-/** The anchor uuids with at least one companion, so the movement path rejects in one lookup. */
-const liveAnchors = new Set();
+/** A badge follows the actual bearer, including lights owned by a different document. */
+export function lightsOn(doc) {
+  return byCarrier.get(doc.uuid) ?? [];
+}
+
+const byCarrier = new Map();
 
 function reindex() {
-  liveAnchors.clear();
-  for (const companion of live.values()) liveAnchors.add(companion.anchorUuid);
+  byCarrier.clear();
+  for (const companion of live.values()) {
+    const id = companion.anchorUuid;
+    if (!id) continue;
+    if (!byCarrier.has(id)) byCarrier.set(id, []);
+    byCarrier.get(id).push(companion.record);
+  }
 }
 
 const keyOf = (anchorDoc, record) => `${anchorDoc.uuid}::${record.id}`;
@@ -618,8 +713,32 @@ export function anchorsOnScene(scene = canvas?.scene) {
  * A hidden token or tile emits nothing, matching core's own token light and a hidden ambient light
  * (§12.9.3). `hidden` only: the invisible condition is a detection matter and keeps emitting.
  */
-const dormant = (doc) =>
-  (doc.documentName !== "Region" && doc.hidden === true) || !onVisibleLevel(doc);
+function dormant(doc, record) {
+  const target = carrier(doc, record);
+  return !target || (doc.documentName !== "Region" && doc.hidden) ||
+    (target.documentName !== "Region" && target.hidden) || !onVisibleLevel(target, record.placement?.levels);
+}
+
+// A player without access to the inventory must still see a public light.
+function emitting(doc, record) {
+  if (record.covered || expired(record) || dormant(doc, record)) return false;
+  return (!game.user.isGM && !doc.actor?.testUserPermission?.(game.user, "OWNER")) || hasSupply(doc, record);
+}
+
+/** Whole-source status. Local opposition may differ elsewhere in the footprint. */
+export function stateOf(doc, record, orphan = false) {
+  if (expired(record)) return "Expired";
+  if (orphan || !hasSupply(doc, record)) return "Extinguished";
+  if (record.covered) return "Covered";
+  if (dormant(doc, record)) return "Suppressed";
+  const source = live.get(keyOf(doc, record))?.source;
+  if (!source) return "Inactive";
+  if (!source.active || source.suppressed ||
+      (!record.light?.negative && registry.emitters().some(e => e.source === source && e.suppressedAtOrigin))) {
+    return "Suppressed";
+  }
+  return "Active";
+}
 
 /**
  * Reconcile the live sources against the records on the current scene. Wholesale: a flag read per
@@ -637,9 +756,8 @@ export function sync() {
 
   for (const doc of anchorsOnScene()) {
     // Unseen records fall through to the removal pass below.
-    if (dormant(doc)) continue;
     for (const record of list(doc)) {
-      if (record.covered || expired(record)) continue;
+      if (!emitting(doc, record)) continue;
       const key = keyOf(doc, record);
       seen.add(key);
       const existing = live.get(key);
@@ -743,11 +861,10 @@ function followsAnimation() {
  */
 export function moved(anchorDoc, { quiet = false } = {}) {
   if (!anchorDoc || !canvas?.ready) return 0;
-  const prefix = `${anchorDoc.uuid}::`;
   let count = 0;
   let edges = false;
-  for (const [key, companion] of live) {
-    if (!key.startsWith(prefix)) continue;
+  for (const companion of live.values()) {
+    if (companion.anchorUuid !== anchorDoc.uuid) continue;
     // Most `refreshToken` events are not movement.
     if (!companion.refresh(anchorDoc)) continue;
     // A moving darkness moves edges (§12.6): far costlier than a torch.
@@ -763,7 +880,7 @@ export function moved(anchorDoc, { quiet = false } = {}) {
 export function teardown() {
   for (const companion of live.values()) companion.destroy();
   live.clear();
-  liveAnchors.clear();
+  byCarrier.clear();
 }
 
 /* -------------------------------------------- */
@@ -810,7 +927,7 @@ export async function reap() {
     const dead = [];
     for (const record of list(doc)) {
       report.checked++;
-      if (await orphaned(record)) dead.push(record.id);
+      if (await orphaned(record)) dead.push(record.docId);
     }
     if (!dead.length) continue;
     report.anchors++;
@@ -835,7 +952,7 @@ export async function sweep(worldTime = game.time?.worldTime ?? 0) {
   for (const doc of anchorsInWorld()) {
     const done = list(doc)
       .filter((r) => Number.isFinite(r.expires) && r.expires <= worldTime)
-      .map((r) => r.id);
+      .map((r) => r.docId);
     if (!done.length) continue;
     report.expired += (await socket.request("clear", { anchorUuid: doc.uuid, ids: done })) ?? 0;
   }
@@ -892,7 +1009,7 @@ let lastFlush = -Infinity;
 
 function markMoved(doc) {
   // Almost no token carries an effect.
-  if (!doc || !liveAnchors.has(doc.uuid)) return;
+  if (!doc || !byCarrier.has(doc.uuid)) return;
   // §9.14: while steps are held, a carried light goes out with them.
   if (owe(doc, () => moved(doc, { quiet: true }))) return;
   dirty.add(doc);
@@ -949,7 +1066,7 @@ export function registerHooks() {
 
   // The animated position (§12.4), coalesced to one flush per frame (§9.8).
   Hooks.on("refreshToken", (token) => {
-    if (!liveAnchors.size) return;
+    if (!byCarrier.size) return;
     // A drag preview keeps its id (`placeables/placeable-object.mjs:658`); the effect settles on drop.
     if (token.isPreview) return;
     if (!followsAnimation()) return;
@@ -961,7 +1078,7 @@ export function registerHooks() {
     if (setting?.key === "core.visionAnimation") visionAnimation = null;
     // The default token height settings move every token's eye height at once (§12.4.1).
     else if (isEyeSetting(setting?.key)) {
-      for (const uuid of liveAnchors) markMoved(fromUuidSync(uuid));
+      for (const uuid of byCarrier.keys()) markMoved(fromUuidSync(uuid));
     }
   });
 

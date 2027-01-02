@@ -139,11 +139,18 @@ export function carriedBy(actor) {
     if ((item.system?.quantity ?? 0) <= 0) continue;
     const entry = resolve(item);
     if (!entry) continue;
-    const supply = entry.fuel && !ignoring ? supplyOf(actor, entry.fuel.item) : Infinity;
+    const supply = entry.fuel && !ignoring ? fuelSupply(actor, entry.fuel, item) : Infinity;
     const left = entry.fuel && !ignoring && fillsFrom(item, entry.fuel) ? leftIn(item, entry.fuel) : 0;
     out.push({ item, entry, supply, left, exhausted: supply <= 0 && left <= 0 });
   }
   return out;
+}
+
+// A self-consuming light owns just its stack. Only separate fuel (oil) is pooled.
+function fuelSupply(actor, fuel, item) {
+  if (item && !fillsFrom(item, fuel)) return item.system?.quantity ?? 0;
+  if (fuel.itemId && !item) return 0;
+  return supplyOf(actor, fuel.item);
 }
 
 /** How many units of a named fuel an actor holds. */
@@ -166,7 +173,7 @@ const unitOf = (fuel) => (fuel?.hours ?? 0) * HOUR;
 
 /** Is this light filled from another item, rather than being its own fuel? */
 function fillsFrom(item, fuel) {
-  if (!item || !fuel?.item) return false;
+  if (!item || !fuel?.item || fuel.self) return false;
   return !sameName(item.name, fuel.item) && !sameName(resolve(item)?.name, fuel.item);
 }
 
@@ -271,7 +278,7 @@ export function fillOf(tank, unit, held, worldTime) {
 }
 
 /** Seconds already burnt into the current unit, remembered on the light item. */
-const carriedOn = (item) => Number(item?.getFlag?.(MODULE_ID, `${BURN_FLAG}.carried`)) || 0;
+export const carriedOn = (item) => Number(item?.getFlag?.(MODULE_ID, `${BURN_FLAG}.carried`)) || 0;
 
 /**
  * Work out what a light that is its own fuel owes. Pure, so the moment it went out is arithmetic.
@@ -292,7 +299,7 @@ export function owedBy(record, item, actor, worldTime) {
   const due = Math.floor(total / unit);
   const owed = Math.max(0, due - (record.fuel?.consumed ?? 0));
 
-  const held = supplyOf(actor, record.fuel.item);
+  const held = fuelSupply(actor, record.fuel, item);
   const affordable = Math.min(owed, held);
   // Dry when there was not enough, or when paying takes the last of it: the only torch goes out
   // when it is spent, not an hour later.
@@ -372,7 +379,9 @@ async function chargeTank(actor, item, record, worldTime, fresh = false) {
  */
 export async function startFuel(actor, record, { fresh = true } = {}) {
   const item = actor?.items?.get(record.fuel?.itemId);
-  if (!(unitOf(record.fuel) > 0) || !fillsFrom(item, record.fuel)) return record;
+  if (!(unitOf(record.fuel) > 0) || !item) return record;
+  // Remember a torch is its own fuel even if it is renamed mid-burn.
+  if (!fillsFrom(item, record.fuel)) return { ...record, fuel: { ...record.fuel, self: true } };
   const bill = await chargeTank(actor, item, record, now(), fresh);
   return bill ? { ...record, fuel: { ...record.fuel, consumed: bill.consumed } } : record;
 }
@@ -408,6 +417,14 @@ export async function bankFuel(actor, record, worldTime = now()) {
   await item.setFlag(MODULE_ID, `${BURN_FLAG}.carried`, total % unit);
 }
 
+/** Match a transferred torch's prior burn time, banking this burn as well if it arrived unlit. */
+export async function retainBurn(item, record, carried, lit) {
+  const unit = unitOf(record.fuel);
+  if (!(unit > 0) || fillsFrom(item, record.fuel)) return;
+  const value = lit ? carried : (carried + Math.max(0, now() - record.litAt)) % unit;
+  if (value !== carriedOn(item)) await item.setFlag(MODULE_ID, `${BURN_FLAG}.carried`, value);
+}
+
 /** Seconds in the lantern a light burns as, for one leaving its bearer; null when there is nothing to carry. */
 export function tankLeft(item, record) {
   if (consumptionMode() === "ignore" || !(unitOf(record?.fuel) > 0) || !fillsFrom(item, record.fuel)) return null;
@@ -421,6 +438,7 @@ export const setTank = (item, left, lit) => writeTank(item, left, lit ? now() : 
 export async function chargeFuel(actor, record, worldTime) {
   if (!actor || !record.fuel?.item) return null;
   const item = actor.items.get(record.fuel.itemId);
+  if (record.fuel.itemId && !item) return { charged: 0, dry: true };
   if (fillsFrom(item, record.fuel)) return chargeTank(actor, item, record, worldTime);
   const result = owedBy(record, item, actor, worldTime);
   if (!result.owed) return null;
@@ -428,7 +446,10 @@ export async function chargeFuel(actor, record, worldTime) {
   const consumed = record.fuel.consumed ?? 0;
   if (mode === "ignore") return { charged: 0, dry: false, consumed: consumed + result.owed };
 
-  if (mode !== "announce") await spend(actor, record.fuel.item, result.affordable);
+  if (mode !== "announce" && result.affordable) {
+    if (item) await item.update({ "system.quantity": item.system.quantity - result.affordable });
+    else await spend(actor, record.fuel.item, result.affordable);
+  }
   announce(actor, record, result, mode);
   const dry = result.dry && mode !== "announce";
   if (dry) await item?.unsetFlag?.(MODULE_ID, BURN_FLAG);
@@ -462,7 +483,7 @@ const consumptionMode = () => {
   }
 };
 
-/** Take `count` units of a named item off an actor, deleting a stack that reaches zero. */
+/** Take `count` units of a named item off an actor, leaving empty stacks at zero. */
 async function spend(actor, name, count) {
   let left = count;
   const wanted = String(name ?? "").toLowerCase();
@@ -496,7 +517,7 @@ function announce(actor, record, result, mode) {
 
 /** Put a lit source out. The GM's side keeps what is left of its fuel ({@link bankFuel}). */
 export const douse = (anchorDoc, record) =>
-  socket.request("clear", { anchorUuid: anchorDoc.uuid, id: record.id });
+  socket.request("clear", { anchorUuid: anchorDoc.uuid, id: record.id, docId: record.docId });
 
 /* -------------------------------------------- */
 

@@ -45,8 +45,7 @@ function tintOf(record) {
 function pipsFor(doc) {
   let light = null;
   let darkness = false;
-  for (const record of companion.list(doc)) {
-    if (record.covered) continue;
+  for (const record of companion.lightsOn(doc)) {
     if (record.light?.negative === true) darkness = true;
     else light ??= tintOf(record);
   }
@@ -129,13 +128,15 @@ export function registerSettings() {
 export function registerHooks() {
   Hooks.on("refreshToken", sync);
 
-  // A flag-only update does not refresh the token, so a light going on or off needs its own nudge.
-  Hooks.on("updateToken", (doc, changed) => {
-    const flags = changed.flags?.[MODULE_ID];
-    if (flags && companion.EFFECTS_FLAG in flags) {
-      sync(doc.object);
-    }
-  });
+  // A flag write can affect two other bearers even though neither token changed.
+  for (const type of ["Token", "Tile", "Region"]) {
+    Hooks.on(`update${type}`, (doc, changed) => {
+      const flags = changed.flags?.[MODULE_ID];
+      if ((flags && companion.EFFECTS_FLAG in flags) || "hidden" in changed || "level" in changed ||
+          "levels" in changed) syncAll();
+    });
+    Hooks.on(`delete${type}`, syncAll);
+  }
 
   Hooks.on("canvasReady", async () => {
     if (!fontReady) {
